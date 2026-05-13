@@ -1,0 +1,241 @@
+name: PhantomMesh — Cyber Deception Platform
+# Production-style local orchestration environment.
+# All deceptive services run in isolated containers with resource limits.
+
+services:
+
+  # ─── Core Infrastructure ────────────────────────────────────────────────────
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: phantommesh-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-phantommesh}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-phantommesh}
+      POSTGRES_DB: ${POSTGRES_DB:-phantommesh}
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    networks:
+      - phantommesh_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-phantommesh}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: phantommesh-redis
+    restart: unless-stopped
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru --appendonly yes
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - phantommesh_internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  neo4j:
+    image: neo4j:5-community
+    container_name: phantommesh-neo4j
+    restart: unless-stopped
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-phantommesh}
+      NEO4J_PLUGINS: '["apoc"]'
+      NEO4J_dbms_security_procedures_unrestricted: "apoc.*"
+      NEO4J_server_memory_heap_initial__size: "512m"
+      NEO4J_server_memory_heap_max__size: "1g"
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+      - ./infra/neo4j:/var/lib/neo4j/import:ro
+    networks:
+      - phantommesh_internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:7474 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  # ─── PhantomMesh API ────────────────────────────────────────────────────────
+
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    container_name: phantommesh-api
+    restart: unless-stopped
+    environment:
+      ENVIRONMENT: development
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: 8080
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-phantommesh}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-phantommesh}
+      POSTGRES_DB: ${POSTGRES_DB:-phantommesh}
+      POSTGRES_SSLMODE: disable
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-phantommesh}
+      REDIS_ADDR: redis:6379
+      DOCKER_HOST: unix:///var/run/docker.sock
+      DOCKER_NETWORK: phantommesh_deception
+      JWT_SECRET: ${JWT_SECRET:-change-this-in-production}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    ports:
+      - "8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - phantommesh_internal
+      - phantommesh_deception
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      neo4j:
+        condition: service_started
+
+  # ─── PhantomMesh Web UI ─────────────────────────────────────────────────────
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+    container_name: phantommesh-web
+    restart: unless-stopped
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8080
+      NEXT_PUBLIC_WS_URL: ws://localhost:8080
+    ports:
+      - "3000:3000"
+    networks:
+      - phantommesh_internal
+    depends_on:
+      - api
+
+  # ─── Cowrie SSH Honeypot ────────────────────────────────────────────────────
+
+  cowrie:
+    build:
+      context: ./services/cowrie
+      dockerfile: Dockerfile
+    container_name: phantommesh-cowrie
+    restart: unless-stopped
+    environment:
+      COWRIE_HOSTNAME: ubuntu-server-01
+      PHANTOMMESH_API_URL: http://api:8080
+      PHANTOMMESH_HONEYPOT_ID: ${COWRIE_HONEYPOT_ID:-}
+    ports:
+      - "2222:2222"
+    volumes:
+      - cowrie_logs:/cowrie/var/log/cowrie
+      - cowrie_dl:/cowrie/var/lib/cowrie/downloads
+    networks:
+      - phantommesh_deception
+      - phantommesh_internal
+    # Resource limits — contain the deceptive service safely.
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          cpus: "0.5"
+
+  # ─── OpenCanary Multi-Protocol Honeypot ─────────────────────────────────────
+
+  opencanary:
+    build:
+      context: ./services/opencanary
+      dockerfile: Dockerfile
+    container_name: phantommesh-opencanary
+    restart: unless-stopped
+    environment:
+      PHANTOMMESH_API_URL: http://api:8080
+      PHANTOMMESH_HONEYPOT_ID: ${OPENCANARY_HONEYPOT_ID:-}
+    ports:
+      - "8181:80"
+      - "2121:21"
+    volumes:
+      - opencanary_logs:/var/log/opencanary
+    networks:
+      - phantommesh_deception
+      - phantommesh_internal
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+          cpus: "0.25"
+
+  # ─── Fake Admin Panel ───────────────────────────────────────────────────────
+
+  fake-admin:
+    build:
+      context: ./services/deceptive
+      dockerfile: Dockerfile
+      args:
+        SERVICE_TYPE: admin
+    container_name: phantommesh-fake-admin
+    restart: unless-stopped
+    environment:
+      APP_NAME: "InternalOps Dashboard"
+      SERVICE_TYPE: admin
+      HONEYPOT_ID: ${FAKE_ADMIN_HONEYPOT_ID:-}
+      PHANTOMMESH_API_URL: http://api:8080
+      PORT: 9090
+    ports:
+      - "9090:9090"
+    networks:
+      - phantommesh_deception
+      - phantommesh_internal
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+          cpus: "0.1"
+
+# ─── Networks ──────────────────────────────────────────────────────────────────
+
+networks:
+  phantommesh_internal:
+    name: phantommesh_internal
+    driver: bridge
+    # Internal network — not exposed to host.
+
+  phantommesh_deception:
+    name: phantommesh_deception
+    driver: bridge
+    # Deception network — where honeypot containers run.
+    # This is the network attackers interact with.
+
+# ─── Volumes ───────────────────────────────────────────────────────────────────
+
+volumes:
+  postgres_data:
+    name: phantommesh_postgres_data
+  redis_data:
+    name: phantommesh_redis_data
+  neo4j_data:
+    name: phantommesh_neo4j_data
+  neo4j_logs:
+    name: phantommesh_neo4j_logs
+  cowrie_logs:
+    name: phantommesh_cowrie_logs
+  cowrie_dl:
+    name: phantommesh_cowrie_downloads
+  opencanary_logs:
+    name: phantommesh_opencanary_logs
