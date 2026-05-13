@@ -11,6 +11,10 @@ interface HoneypotNodeData {
     protocol?: string;
     port?: number;
     interaction_count?: number;
+    mutating?: boolean;
+    sophistication?: string;
+    fingerprint?: string;
+    threat_score?: number;
   };
 }
 
@@ -37,16 +41,17 @@ export function HoneypotNode({ data }: { data: HoneypotNodeData }) {
           style={{
             width: "34px",
             height: "34px",
-            background: "rgba(59,130,246,0.12)",
-            border: "1px solid rgba(59,130,246,0.25)",
+            background: data.metadata.mutating ? "rgba(167,139,250,0.12)" : "rgba(59,130,246,0.12)",
+            border: `1px solid ${data.metadata.mutating ? "rgba(167,139,250,0.25)" : "rgba(59,130,246,0.25)"}`,
             borderRadius: "8px",
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
             flexShrink: 0,
+            ...(data.metadata.mutating ? { animation: "spin 4s linear infinite" } : {}),
           }}
         >
-          <Shield size={16} color="#60a5fa" />
+          <Shield size={16} color={data.metadata.mutating ? "#a78bfa" : "#60a5fa"} />
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div
@@ -68,13 +73,13 @@ export function HoneypotNode({ data }: { data: HoneypotNodeData }) {
                 width: "5px",
                 height: "5px",
                 borderRadius: "50%",
-                background: statusColor,
+                background: data.metadata.mutating ? "#a78bfa" : statusColor,
                 display: "inline-block",
                 ...(isActive ? { animation: "pulse-green 2s infinite" } : {}),
               }}
             />
-            <span style={{ fontSize: "10px", color: "#94a3b8", textTransform: "uppercase", letterSpacing: "0.06em" }}>
-              {data.status}
+            <span style={{ fontSize: "10px", color: data.metadata.mutating ? "#a78bfa" : "#94a3b8", textTransform: "uppercase", letterSpacing: "0.06em", fontWeight: data.metadata.mutating ? 700 : 400 }}>
+              {data.metadata.mutating ? "mutating" : data.status}
             </span>
           </div>
         </div>
@@ -112,6 +117,13 @@ export function HoneypotNode({ data }: { data: HoneypotNodeData }) {
       </div>
 
       <Handle type="source" position={Position.Bottom} style={{ background: "#3b82f6", border: "none" }} />
+      
+      <style jsx global>{`
+        @keyframes spin {
+          from { transform: rotate(0deg); }
+          to { transform: rotate(360deg); }
+        }
+      `}</style>
     </div>
   );
 }
@@ -156,17 +168,32 @@ export function AttackerNode({ data }: { data: { label: string; status: string; 
       </div>
 
       {typeof data.metadata.threat_score === "number" && (
-        <div
-          style={{
-            padding: "4px 8px",
-            background: "rgba(239,68,68,0.1)",
-            borderRadius: "4px",
-            fontSize: "10px",
-            color: "#f87171",
-            fontWeight: 600,
-          }}
-        >
-          Threat Score: {data.metadata.threat_score as number}
+        <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+          <div
+            style={{
+              padding: "4px 8px",
+              background: "rgba(239,68,68,0.1)",
+              borderRadius: "4px",
+              fontSize: "10px",
+              color: "#f87171",
+              fontWeight: 600,
+              display: "flex",
+              justifyContent: "space-between"
+            }}
+          >
+            <span>Score</span>
+            <span>{String(data.metadata.threat_score || 0)}</span>
+          </div>
+          {!!data.metadata.sophistication && (
+            <div style={{ fontSize: "9px", color: "#ef4444", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+              {String(data.metadata.sophistication)}
+            </div>
+          )}
+          {!!data.metadata.fingerprint && (
+             <div style={{ fontSize: "8px", color: "var(--text-muted)", fontFamily: "JetBrains Mono" }}>
+               ID: {String(data.metadata.fingerprint).substring(0, 8)}
+             </div>
+          )}
         </div>
       )}
     </div>

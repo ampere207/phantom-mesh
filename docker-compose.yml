@@ -15,7 +15,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-phantommesh}
       POSTGRES_DB: ${POSTGRES_DB:-phantommesh}
     ports:
-      - "5433:5432"
+      - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
@@ -33,7 +33,7 @@ services:
     restart: unless-stopped
     command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru --appendonly yes
     ports:
-      - "6380:6379"
+      - "6379:6379"
     volumes:
       - redis_data:/data
     networks:
@@ -60,7 +60,7 @@ services:
     volumes:
       - neo4j_data:/data
       - neo4j_logs:/logs
-      - ./infra/neo4j:/var/lib/neo4j/import:ro
+      - ./infra/neo4j:/var/lib/neo4j/import
     networks:
       - phantommesh_internal
     healthcheck:
@@ -122,6 +122,9 @@ services:
     environment:
       NEXT_PUBLIC_API_URL: http://localhost:8080
       NEXT_PUBLIC_WS_URL: ws://localhost:8080
+      HOSTNAME: "0.0.0.0"
+      NODE_OPTIONS: "--dns-result-order=ipv4first"
+    hostname: phantommesh-web
     ports:
       - "3000:3000"
     networks:
@@ -140,7 +143,7 @@ services:
     environment:
       COWRIE_HOSTNAME: ubuntu-server-01
       PHANTOMMESH_API_URL: http://api:8080
-      PHANTOMMESH_HONEYPOT_ID: ${COWRIE_HONEYPOT_ID:-}
+      PHANTOMMESH_HONEYPOT_ID: ${COWRIE_HONEYPOT_ID:-497f6eca-6276-4993-bfeb-53cbbbba6f08}
     ports:
       - "2222:2222"
     volumes:

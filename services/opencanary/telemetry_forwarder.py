@@ -57,6 +57,11 @@ def wait_for_log(path: str, timeout: int = 90) -> None:
 
 
 def tail_log(path: str):
+    """Tail the OpenCanary log file and yield new lines."""
+    # Wait for file to exist before opening.
+    while not os.path.exists(path):
+        time.sleep(POLL_INTERVAL)
+
     with open(path, "r") as f:
         f.seek(0, 2)
         while True:
@@ -64,6 +69,10 @@ def tail_log(path: str):
             if line:
                 yield line
             else:
+                # Check for rotation
+                if os.path.exists(path) and os.path.getsize(path) < f.tell():
+                    f.seek(0)
+                    continue
                 time.sleep(POLL_INTERVAL)
 
 

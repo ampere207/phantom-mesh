@@ -21,11 +21,11 @@ func (a *Adapter) Type() models.HoneypotType {
 }
 
 func (a *Adapter) ImageName() string {
-	return "ghcr.io/thinkst/opencanary:latest"
+	return "phantommeshcyberdeceptionplatform-opencanary:latest"
 }
 
 func (a *Adapter) DefaultPort() int {
-	return 8080
+	return 80
 }
 
 func (a *Adapter) Protocol() models.Protocol {

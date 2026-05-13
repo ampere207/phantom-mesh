@@ -113,3 +113,59 @@ func (c *Neo4jClient) RecordInteraction(ctx context.Context, sessionID, honeypot
 	})
 	return err
 }
+
+// GetAttackPath retrieves the traversal path for a specific session.
+func (c *Neo4jClient) GetAttackPath(ctx context.Context, sessionID string) ([]map[string]any, error) {
+	session := c.Session(ctx)
+	defer session.Close(ctx)
+
+	result, err := session.ExecuteRead(ctx, func(tx neo4j.ManagedTransaction) (any, error) {
+		query := `
+			MATCH p = (a:Attacker)-[:INITIATED]->(s:Session {id: $session_id})-[r:ATTACKED]->(h:Honeypot)
+			RETURN a.ip as attacker_ip, h.name as honeypot_name, r.event_type as interaction, r.count as count
+			ORDER BY r.first_at ASC
+		`
+		res, err := tx.Run(ctx, query, map[string]any{"session_id": sessionID})
+		if err != nil {
+			return nil, err
+		}
+		var paths []map[string]any
+		for res.Next(ctx) {
+			paths = append(paths, res.Record().AsMap())
+		}
+		return paths, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result.([]map[string]any), nil
+}
+
+// GetRelatedAttackers finds other attackers who interacted with the same honeypots.
+func (c *Neo4jClient) GetRelatedAttackers(ctx context.Context, ip string) ([]string, error) {
+	session := c.Session(ctx)
+	defer session.Close(ctx)
+
+	result, err := session.ExecuteRead(ctx, func(tx neo4j.ManagedTransaction) (any, error) {
+		query := `
+			MATCH (a1:Attacker {ip: $ip})-[:INITIATED]->(:Session)-[:ATTACKED]->(h:Honeypot)
+			MATCH (a2:Attacker)-[:INITIATED]->(:Session)-[:ATTACKED]->(h)
+			WHERE a1 <> a2
+			RETURN DISTINCT a2.ip as related_ip
+		`
+		res, err := tx.Run(ctx, query, map[string]any{"ip": ip})
+		if err != nil {
+			return nil, err
+		}
+		var related []string
+		for res.Next(ctx) {
+			val, _ := res.Record().Get("related_ip")
+			related = append(related, val.(string))
+		}
+		return related, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result.([]string), nil
+}

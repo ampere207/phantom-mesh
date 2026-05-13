@@ -37,6 +37,9 @@ export interface Session {
   geo_country: string;
   geo_city: string;
   threat_score: number;
+  fingerprint: string;
+  sophistication: string;
+  behavioral_summary: string;
   event_count: number;
   started_at: string;
   last_activity_at: string;

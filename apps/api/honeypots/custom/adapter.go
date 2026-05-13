@@ -21,7 +21,7 @@ type Adapter struct {
 func NewFakeAdmin() *Adapter {
 	return &Adapter{
 		hpType:   models.HoneypotTypeFakeAdmin,
-		image:    "phantommesh/fake-admin:latest",
+		image:    "phantommeshcyberdeceptionplatform-fake-admin:latest",
 		port:     9090,
 		protocol: models.ProtocolHTTP,
 	}
@@ -31,8 +31,8 @@ func NewFakeAdmin() *Adapter {
 func NewFakeAPI() *Adapter {
 	return &Adapter{
 		hpType:   models.HoneypotTypeCustomAPI,
-		image:    "phantommesh/fake-api:latest",
-		port:     9091,
+		image:    "phantommeshcyberdeceptionplatform-fake-admin:latest",
+		port:     9090,
 		protocol: models.ProtocolHTTP,
 	}
 }
@@ -47,9 +47,17 @@ func (a *Adapter) ContainerEnv(hp *models.Honeypot) []string {
 	if n, ok := hp.Config["app_name"].(string); ok {
 		appName = n
 	}
+	
+	sType := string(a.hpType)
+	if s, ok := hp.Config["SERVICE_TYPE"].(string); ok {
+		sType = s
+	}
+
 	return []string{
 		fmt.Sprintf("APP_NAME=%s", appName),
 		fmt.Sprintf("HONEYPOT_ID=%s", hp.ID.String()),
+		fmt.Sprintf("SERVICE_TYPE=%s", sType),
+		"PORT=9090",
 		"LOG_FORMAT=json",
 		"TELEMETRY_ENABLED=true",
 	}

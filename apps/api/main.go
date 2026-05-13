@@ -12,6 +12,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/phantommesh/api/api"
 	"github.com/phantommesh/api/api/handlers"
 	"github.com/phantommesh/api/core/config"
@@ -19,6 +20,7 @@ import (
 	"github.com/phantommesh/api/repositories"
 	"github.com/phantommesh/api/telemetry"
 	"github.com/phantommesh/api/utils"
+	"github.com/redis/go-redis/v9"
 )
 
 func main() {
@@ -38,27 +40,51 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// ── Database connections ──────────────────────────────────────────────────
+	// ── Database connections with retries ──────────────────────────────────────
+	var pgPool *pgxpool.Pool
 	log.Info("connecting to PostgreSQL...")
-	pgPool, err := repositories.NewPostgresPool(ctx, &cfg.Postgres)
+	for i := 0; i < 10; i++ {
+		pgPool, err = repositories.NewPostgresPool(ctx, &cfg.Postgres)
+		if err == nil {
+			break
+		}
+		log.Warn("postgres connection failed, retrying...", zap.Int("attempt", i+1), zap.Error(err))
+		time.Sleep(5 * time.Second)
+	}
 	if err != nil {
-		log.Fatal("postgres connection failed", zap.Error(err))
+		log.Fatal("postgres connection failed after retries", zap.Error(err))
 	}
 	defer pgPool.Close()
 	log.Info("PostgreSQL connected")
 
+	var neo4jClient *repositories.Neo4jClient
 	log.Info("connecting to Neo4j...")
-	neo4jClient, err := repositories.NewNeo4jClient(ctx, &cfg.Neo4j)
+	for i := 0; i < 10; i++ {
+		neo4jClient, err = repositories.NewNeo4jClient(ctx, &cfg.Neo4j)
+		if err == nil {
+			break
+		}
+		log.Warn("neo4j connection failed, retrying...", zap.Int("attempt", i+1), zap.Error(err))
+		time.Sleep(5 * time.Second)
+	}
 	if err != nil {
-		log.Fatal("neo4j connection failed", zap.Error(err))
+		log.Fatal("neo4j connection failed after retries", zap.Error(err))
 	}
 	defer neo4jClient.Close(ctx)
 	log.Info("Neo4j connected")
 
+	var redisClient *redis.Client
 	log.Info("connecting to Redis...")
-	redisClient, err := repositories.NewRedisClient(ctx, &cfg.Redis)
+	for i := 0; i < 10; i++ {
+		redisClient, err = repositories.NewRedisClient(ctx, &cfg.Redis)
+		if err == nil {
+			break
+		}
+		log.Warn("redis connection failed, retrying...", zap.Int("attempt", i+1), zap.Error(err))
+		time.Sleep(2 * time.Second)
+	}
 	if err != nil {
-		log.Fatal("redis connection failed", zap.Error(err))
+		log.Fatal("redis connection failed after retries", zap.Error(err))
 	}
 	defer redisClient.Close()
 	log.Info("Redis connected")
@@ -90,7 +116,7 @@ func main() {
 	go lifecycleMonitor.Start(ctx)
 
 	// ── Telemetry pipeline ────────────────────────────────────────────────────
-	pipeline := telemetry.NewPipeline(log, registry, eventRepo, sessionRepo, honeypotRepo, neo4jClient, redisClient)
+	pipeline := telemetry.NewPipeline(log, registry, eventRepo, sessionRepo, honeypotRepo, neo4jClient, redisClient, orch)
 
 	// ── WebSocket hub ─────────────────────────────────────────────────────────
 	wsHandler := handlers.NewWSHandler(log, redisClient)

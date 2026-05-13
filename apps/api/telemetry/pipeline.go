@@ -10,6 +10,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 
+	"github.com/phantommesh/api/intelligence"
 	"github.com/phantommesh/api/models"
 	"github.com/phantommesh/api/orchestrator"
 	"github.com/phantommesh/api/repositories"
@@ -25,9 +26,13 @@ type Pipeline struct {
 	sessionRepo  *repositories.SessionRepository
 	honeypotRepo *repositories.HoneypotRepository
 	neo4j        *repositories.Neo4jClient
-	redis        *redis.Client
-	publisher    *Publisher
-	ingester     *Ingester
+	redis          *redis.Client
+	publisher      *Publisher
+	ingester       *Ingester
+	fingerprinter  *intelligence.Fingerprinter
+	gemini         *intelligence.GeminiService
+	adaptiveEngine *AdaptiveEngine
+	orchestrator   *orchestrator.Orchestrator
 }
 
 // NewPipeline constructs a telemetry pipeline with all required dependencies.
@@ -39,20 +44,28 @@ func NewPipeline(
 	honeypotRepo *repositories.HoneypotRepository,
 	neo4j *repositories.Neo4jClient,
 	redisClient *redis.Client,
+	orch *orchestrator.Orchestrator,
 ) *Pipeline {
 	publisher := NewPublisher(redisClient, log)
 	ingester := NewIngester(registry, log)
+	fingerprinter := intelligence.NewFingerprinter()
+	gemini := intelligence.NewGeminiService()
+	adaptive := NewAdaptiveEngine(orch, log)
 
 	return &Pipeline{
-		log:          log,
-		registry:     registry,
-		eventRepo:    eventRepo,
-		sessionRepo:  sessionRepo,
-		honeypotRepo: honeypotRepo,
-		neo4j:        neo4j,
-		redis:        redisClient,
-		publisher:    publisher,
-		ingester:     ingester,
+		log:            log,
+		registry:       registry,
+		eventRepo:      eventRepo,
+		sessionRepo:    sessionRepo,
+		honeypotRepo:   honeypotRepo,
+		neo4j:          neo4j,
+		redis:          redisClient,
+		publisher:      publisher,
+		ingester:       ingester,
+		fingerprinter:  fingerprinter,
+		gemini:         gemini,
+		adaptiveEngine: adaptive,
+		orchestrator:   orch,
 	}
 }
 
@@ -97,7 +110,7 @@ func (p *Pipeline) Ingest(ctx context.Context, raw *models.RawIngestEvent) error
 		go func() {
 			gCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_ = p.sessionRepo.UpdateActivity(gCtx, session.ID)
+			_ = p.sessionRepo.UpdateActivity(gCtx, session)
 		}()
 	}
 
@@ -110,12 +123,44 @@ func (p *Pipeline) Ingest(ctx context.Context, raw *models.RawIngestEvent) error
 		}
 	}()
 
-	// Publish to the live event bus for WebSocket clients.
+	// 7. Publish to the live event bus for WebSocket clients.
 	go func() {
 		gCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := p.publisher.PublishEvent(gCtx, event); err != nil {
 			p.log.Warn("failed to publish event to bus", zap.Error(err))
+		}
+	}()
+
+	// 8. Dynamic Intelligence Enrichment & Adaptive Response (Phase 2)
+	go func() {
+		gCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		if session != nil {
+			// Fetch session history for better fingerprinting
+			events, _ := p.eventRepo.ListBySession(gCtx, session.ID, 100)
+			
+			// Update intelligence findings
+			hash := p.fingerprinter.ComputeHash(session, events)
+			sophistication := p.fingerprinter.ClassifyAttacker(session, events)
+			score := p.fingerprinter.CalculateThreatScore(session, events)
+			
+			session.UpdateFingerprint(hash, sophistication, score)
+			
+			// Generate AI summary
+			p.log.Info("enriching session with AI intelligence", zap.String("session_id", session.ID.String()))
+			if summary, err := p.gemini.SummarizeSession(gCtx, session, events); err == nil {
+				session.BehavioralSummary = summary
+				p.log.Info("session summary generated", zap.String("session_id", session.ID.String()))
+			}
+
+			_ = p.sessionRepo.UpdateActivity(gCtx, session) // Persist updated metrics
+
+			// Trigger Adaptive Response
+			if err := p.adaptiveEngine.HandleEvent(gCtx, event, session); err != nil {
+				p.log.Error("adaptive engine failed to react", zap.Error(err))
+			}
 		}
 	}()
 

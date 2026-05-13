@@ -33,8 +33,10 @@ type Session struct {
 	ASN            string                `json:"asn" db:"asn"`
 	ASNOrg         string                `json:"asn_org" db:"asn_org"`
 	ThreatScore    int                   `json:"threat_score" db:"threat_score"`
+	Fingerprint    string                `json:"fingerprint" db:"fingerprint"` // behavioral hash
+	Sophistication string                `json:"sophistication" db:"sophistication"`
+	BehavioralSummary string             `json:"behavioral_summary" db:"behavioral_summary"`
 	Tags           []string              `json:"tags" db:"tags"`
-	Fingerprint    *AttackerFingerprint  `json:"fingerprint,omitempty"`
 	EventCount     int64                 `json:"event_count" db:"event_count"`
 	StartedAt      time.Time             `json:"started_at" db:"started_at"`
 	LastActivityAt time.Time             `json:"last_activity_at" db:"last_activity_at"`

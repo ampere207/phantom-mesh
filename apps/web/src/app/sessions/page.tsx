@@ -304,6 +304,31 @@ export default function SessionsPage() {
                 </div>
               </div>
 
+              {/* Intelligence Summary */}
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px", marginBottom: "12px" }}>
+                <div className="card" style={{ padding: "16px 20px" }}>
+                   <div style={{ fontSize: "10px", color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: "8px" }}>
+                     Attacker Fingerprint
+                   </div>
+                   <div className="font-mono" style={{ fontSize: "14px", color: "#a78bfa", fontWeight: 700 }}>
+                     {selected.fingerprint || "FINGERPRINTING_PENDING"}
+                   </div>
+                   <div style={{ marginTop: "12px", display: "flex", gap: "8px" }}>
+                      <span style={{ fontSize: "10px", background: "rgba(167,139,250,0.1)", border: "1px solid rgba(167,139,250,0.2)", color: "#a78bfa", padding: "2px 6px", borderRadius: "4px", fontWeight: 700 }}>
+                        {selected.sophistication?.toUpperCase() || "UNKNOWN SOPHISTICATION"}
+                      </span>
+                   </div>
+                </div>
+                <div className="card" style={{ padding: "16px 20px", borderLeft: "4px solid #3b82f6" }}>
+                   <div style={{ fontSize: "10px", color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: "8px" }}>
+                     Strategic Summary
+                   </div>
+                   <p style={{ fontSize: "12px", color: "var(--text-primary)", lineHeight: "1.5", margin: 0 }}>
+                     {selected.behavioral_summary || "Observing attacker behavior... Behavioral intelligence will appear here once significant activity is detected."}
+                   </p>
+                </div>
+              </div>
+
               {/* xterm.js terminal replay */}
               <div style={{ marginBottom: "12px" }}>
                 <SessionTerminal events={events} loading={loadingEvents} />

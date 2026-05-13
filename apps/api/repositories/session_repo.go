@@ -32,15 +32,17 @@ func (r *SessionRepository) Create(ctx context.Context, s *models.Session) error
 			id, honeypot_id, attacker_ip, attacker_port, protocol, status,
 			username, password, client_version, user_agent,
 			geo_country, geo_city, asn, asn_org, threat_score,
+			fingerprint, sophistication, behavioral_summary,
 			tags, started_at, last_activity_at
 		) VALUES (
-			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18
+			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21
 		)
 	`
 	_, err := r.pool.Exec(ctx, query,
 		s.ID, s.HoneypotID, s.AttackerIP, s.AttackerPort, s.Protocol, s.Status,
 		s.Username, s.Password, s.ClientVersion, s.UserAgent,
 		s.GeoCountry, s.GeoCity, s.ASN, s.ASNOrg, s.ThreatScore,
+		s.Fingerprint, s.Sophistication, s.BehavioralSummary,
 		tagsJSON, s.StartedAt, s.LastActivityAt,
 	)
 	return err
@@ -51,6 +53,7 @@ func (r *SessionRepository) GetByID(ctx context.Context, id uuid.UUID) (*models.
 		SELECT id, honeypot_id, attacker_ip, attacker_port, protocol, status,
 			username, password, client_version, user_agent,
 			geo_country, geo_city, asn, asn_org, threat_score,
+			fingerprint, sophistication, behavioral_summary,
 			tags, event_count, started_at, last_activity_at, closed_at, duration_seconds
 		FROM sessions WHERE id = $1
 	`
@@ -62,6 +65,7 @@ func (r *SessionRepository) ListActive(ctx context.Context) ([]*models.Session, 
 		SELECT id, honeypot_id, attacker_ip, attacker_port, protocol, status,
 			username, password, client_version, user_agent,
 			geo_country, geo_city, asn, asn_org, threat_score,
+			fingerprint, sophistication, behavioral_summary,
 			tags, event_count, started_at, last_activity_at, closed_at, duration_seconds
 		FROM sessions WHERE status = 'active' ORDER BY started_at DESC
 	`
@@ -87,6 +91,7 @@ func (r *SessionRepository) ListByHoneypot(ctx context.Context, honeypotID uuid.
 		SELECT id, honeypot_id, attacker_ip, attacker_port, protocol, status,
 			username, password, client_version, user_agent,
 			geo_country, geo_city, asn, asn_org, threat_score,
+			fingerprint, sophistication, behavioral_summary,
 			tags, event_count, started_at, last_activity_at, closed_at, duration_seconds
 		FROM sessions WHERE honeypot_id = $1 ORDER BY started_at DESC LIMIT $2
 	`
@@ -120,10 +125,21 @@ func (r *SessionRepository) Close(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
-func (r *SessionRepository) UpdateActivity(ctx context.Context, id uuid.UUID) error {
-	_, err := r.pool.Exec(ctx,
-		`UPDATE sessions SET last_activity_at = $1, event_count = event_count + 1 WHERE id = $2`,
-		time.Now().UTC(), id,
+func (r *SessionRepository) UpdateActivity(ctx context.Context, s *models.Session) error {
+	tagsJSON, _ := json.Marshal(s.Tags)
+	query := `
+		UPDATE sessions 
+		SET last_activity_at = $1, 
+		    event_count = event_count + 1,
+			threat_score = $2,
+			fingerprint = $3,
+			sophistication = $4,
+			behavioral_summary = $5,
+			tags = $6
+		WHERE id = $7
+	`
+	_, err := r.pool.Exec(ctx, query,
+		time.Now().UTC(), s.ThreatScore, s.Fingerprint, s.Sophistication, s.BehavioralSummary, tagsJSON, s.ID,
 	)
 	return err
 }
@@ -136,6 +152,7 @@ func scanSession(row pgx.Row) (*models.Session, error) {
 		&s.ID, &s.HoneypotID, &s.AttackerIP, &s.AttackerPort, &s.Protocol, &s.Status,
 		&s.Username, &s.Password, &s.ClientVersion, &s.UserAgent,
 		&s.GeoCountry, &s.GeoCity, &s.ASN, &s.ASNOrg, &s.ThreatScore,
+		&s.Fingerprint, &s.Sophistication, &s.BehavioralSummary,
 		&tagsJSON, &s.EventCount, &s.StartedAt, &s.LastActivityAt, &s.ClosedAt, &s.Duration,
 	)
 	if err != nil {

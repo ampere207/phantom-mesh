@@ -220,6 +220,75 @@ func (o *Orchestrator) ActiveHoneypotIDs() []uuid.UUID {
 	return ids
 }
 
+// Mutate dynamically updates a honeypot's properties in response to an attacker.
+// This triggers 'mutating' state and updates the underlying service behavior.
+func (o *Orchestrator) Mutate(ctx context.Context, honeypotID uuid.UUID, updates map[string]interface{}) error {
+	hp, err := o.honeypotRepo.GetByID(ctx, honeypotID)
+	if err != nil {
+		return fmt.Errorf("fetching honeypot: %w", err)
+	}
+
+	o.log.Info("mutating deceptive service", 
+		zap.String("honeypot_id", hp.ID.String()), 
+		zap.Any("updates", updates))
+
+	// 1. Mark as mutating in DB/UI
+	if err := o.honeypotRepo.UpdateStatus(ctx, hp.ID, "mutating", hp.ContainerID); err != nil {
+		return err
+	}
+
+	// Simulation of delay for realism/orchestration time
+	time.Sleep(2 * time.Second)
+
+	// 2. Apply metadata updates
+	if tags, ok := updates["tags"].([]string); ok {
+		hp.Tags = append(hp.Tags, tags...)
+	}
+	
+	if desc, ok := updates["description"].(string); ok {
+		hp.Description = desc
+	}
+
+	// 3. Persist changes
+	if err := o.honeypotRepo.Update(ctx, hp); err != nil {
+		return fmt.Errorf("failed to persist mutation: %w", err)
+	}
+
+	// 4. Return to active status
+	return o.honeypotRepo.UpdateStatus(ctx, hp.ID, models.HoneypotStatusActive, hp.ContainerID)
+}
+
+// DeployHoneypot is a simplified wrapper for deploying a honeypot by type and name.
+func (o *Orchestrator) DeployHoneypot(ctx context.Context, hpType, name string) (*models.Honeypot, error) {
+	hpT := models.HoneypotType(hpType)
+	adapter, err := o.registry.Get(hpT)
+	if err != nil {
+		return nil, err
+	}
+
+	req := &models.DeploymentRequest{
+		Name:         name,
+		Type:         hpT,
+		Protocol:     adapter.Protocol(),
+		ExternalPort: o.findFreePort(), // Utility to find a port
+		Description:  fmt.Sprintf("Adaptive decoy: %s", name),
+		Tags:         []string{"adaptive", "dynamic"},
+	}
+
+	return o.Deploy(ctx, req)
+}
+
+func (o *Orchestrator) findFreePort() int {
+	// Simple port allocation logic starting from 20000
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	
+	// In a real implementation, we'd check if the port is in use.
+	// For now, we'll just increment from a base.
+	base := 20000 + len(o.activeContainers)
+	return base
+}
+
 // hp_shortID returns the first 8 characters of a UUID for container naming.
 func hp_shortID(id uuid.UUID) string {
 	s := id.String()

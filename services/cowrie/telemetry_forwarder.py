@@ -66,7 +66,10 @@ def ship_event(raw_line: str) -> bool:
 
 def tail_log(path: str):
     """Tail the Cowrie JSON log file and yield new lines."""
-    # Seek to end of file first — we only want new events.
+    # Wait for file to exist before opening.
+    while not os.path.exists(path):
+        time.sleep(POLL_INTERVAL)
+        
     with open(path, "r") as f:
         f.seek(0, 2)  # seek to end
         while True:
@@ -74,6 +77,10 @@ def tail_log(path: str):
             if line:
                 yield line
             else:
+                # Check if file was truncated/rotated.
+                if os.path.exists(path) and os.path.getsize(path) < f.tell():
+                    f.seek(0)
+                    continue
                 time.sleep(POLL_INTERVAL)
 
 

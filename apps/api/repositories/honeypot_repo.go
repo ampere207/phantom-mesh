@@ -115,6 +115,21 @@ func (r *HoneypotRepository) IncrementInteraction(ctx context.Context, id uuid.U
 	return err
 }
 
+func (r *HoneypotRepository) Update(ctx context.Context, h *models.Honeypot) error {
+	tagsJSON, _ := json.Marshal(h.Tags)
+	configJSON, _ := json.Marshal(h.Config)
+
+	query := `
+		UPDATE honeypots
+		SET name = $1, description = $2, tags = $3, config = $4, updated_at = $5
+		WHERE id = $6
+	`
+	_, err := r.pool.Exec(ctx, query,
+		h.Name, h.Description, tagsJSON, configJSON, time.Now().UTC(), h.ID,
+	)
+	return err
+}
+
 func (r *HoneypotRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	_, err := r.pool.Exec(ctx, `DELETE FROM honeypots WHERE id = $1`, id)
 	return err

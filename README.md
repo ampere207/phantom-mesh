@@ -9,11 +9,18 @@ Phase 1 establishes the complete foundational infrastructure of the platform:
 - **Modular Go Backend**: Domain-driven design with Docker orchestration, telemetry pipelines, and real-time event streaming.
 - **Next.js 15 UI**: Premium operational interface with React Flow topology mapping and xterm.js session replay.
 - **Deception Orchestration**: Automated deployment of Cowrie SSH, OpenCanary, and custom deceptive services.
-- **Behavioral Intelligence**: Neo4j graph modeling of attacker IP relationships and TTP fingerprinting.
+
+## 🚀 Phase 2: Adaptive Intelligence
+
+- **Attacker Fingerprinting Engine**: Tracks behavioral signatures across sessions using behavioral hashing and command sequence analysis.
+- **Adaptive Deception Engine**: Real-time infrastructure mutation in response to attacker actions (decoys, banner rotation, fake service exposure).
+- **Graph Intelligence**: Advanced Neo4j path analysis and relationship clustering.
+- **AI Enrichment**: Gemini-powered behavioral summaries and attack narrative generation.
+- **Live Mesh Evolution**: Topology visualization now reflects dynamic mutation and intelligence metadata.
 
 ## 🛠️ Architecture
 
-- **API**: Go 1.23, Fiber, zap, pgx, redis-go, neo4j-go-driver, Docker SDK.
+- **API**: Go 1.25, Fiber, zap, pgx, redis-go, neo4j-go-driver, Docker SDK.
 - **Web**: Next.js 15, React Flow, xterm.js, Radix UI, Tailwind CSS.
 - **Data**: PostgreSQL (Metadata), Neo4j (Behavioral Graph), Redis (Live Feed/PubSub).
 - **Honeypots**: Isolated Docker containers running Cowrie, OpenCanary, and Custom services.

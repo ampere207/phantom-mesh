@@ -35,6 +35,7 @@ function toReactFlowNode(n: TopologyNode): Node {
     data: {
       label: n.label,
       status: n.status,
+      mutating: n.status === "mutating" || n.metadata?.mutating === true,
       metadata: n.metadata,
     },
   };

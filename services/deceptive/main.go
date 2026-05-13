@@ -14,15 +14,16 @@ import (
 // A convincing internal admin dashboard that captures attacker interactions.
 
 var (
-	appName    = getEnv("APP_NAME", "InternalOps Dashboard")
-	honeypotID = getEnv("HONEYPOT_ID", "")
-	apiURL     = getEnv("PHANTOMMESH_API_URL", "http://api:8080")
-	port       = getEnv("PORT", "9090")
+	appName     = getEnv("APP_NAME", "InternalOps Dashboard")
+	honeypotID  = getEnv("HONEYPOT_ID", "")
+	serviceType = getEnv("SERVICE_TYPE", "fake_admin")
+	apiURL      = getEnv("PHANTOMMESH_API_URL", "http://api:8080")
+	port        = getEnv("PORT", "9090")
 )
 
 func main() {
-	log.Printf("[fake-admin] Starting %q on port %s", appName, port)
-	log.Printf("[fake-admin] Honeypot ID: %s", honeypotID)
+	log.Printf("[%s] Starting %q on port %s", serviceType, appName, port)
+	log.Printf("[%s] Honeypot ID: %s", serviceType, honeypotID)
 
 	mux := http.NewServeMux()
 
@@ -41,9 +42,9 @@ func main() {
 		WriteTimeout: 30 * time.Second,
 	}
 
-	log.Printf("[fake-admin] Listening on :%s", port)
+	log.Printf("[%s] Listening on :%s", serviceType, port)
 	if err := server.ListenAndServe(); err != nil {
-		log.Fatalf("[fake-admin] Fatal: %v", err)
+		log.Fatalf("[%s] Fatal: %v", serviceType, err)
 	}
 }
 
@@ -63,8 +64,8 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 		password := r.FormValue("password")
 
 		extra := map[string]interface{}{
-			"username": username,
-			"password": password,
+			"username":   username,
+			"password":   password,
 			"event_type": "login_attempt",
 		}
 		shipEvent("login_attempt", r, extra)
@@ -112,7 +113,7 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 
 func loggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		log.Printf("[fake-admin] %s %s %s", r.Method, r.URL.Path, r.RemoteAddr)
+		log.Printf("[%s] %s %s %s", serviceType, r.Method, r.URL.Path, r.RemoteAddr)
 		next.ServeHTTP(w, r)
 	})
 }
@@ -133,7 +134,7 @@ func shipEvent(eventType string, r *http.Request, extra map[string]interface{}) 
 	}
 
 	payload := map[string]interface{}{
-		"source":      "fake_admin",
+		"source":      serviceType,
 		"honeypot_id": honeypotID,
 		"timestamp":   time.Now().UTC().Format(time.RFC3339),
 		"data":        data,
@@ -146,7 +147,7 @@ func shipEvent(eventType string, r *http.Request, extra map[string]interface{}) 
 	go func() {
 		resp, err := http.Post(endpoint, "application/json", bytes.NewReader(body))
 		if err != nil {
-			log.Printf("[fake-admin] telemetry error: %v", err)
+			log.Printf("[%s] telemetry error: %v", serviceType, err)
 			return
 		}
 		resp.Body.Close()
@@ -165,6 +166,26 @@ func loginPageHTML(appName, errMsg string) string {
 	if errMsg != "" {
 		errHTML = fmt.Sprintf(`<div class="error">%s</div>`, errMsg)
 	}
+
+	// Visual profiles
+	bgColor := "#0f1117"    // Default: Dark
+	cardColor := "#1e293b"  // Default: Slate
+	accentColor := "#3b82f6" // Default: Blue
+	badgeText := "Internal Use Only"
+
+	switch serviceType {
+	case "custom_api":
+		bgColor = "#0a0a0a"
+		cardColor = "#171717"
+		accentColor = "#10b981" // Green
+		badgeText = "Production API Gateway"
+	case "devops":
+		bgColor = "#110c1b"
+		cardColor = "#1c1427"
+		accentColor = "#8b5cf6" // Purple
+		badgeText = "DevOps CI/CD Portal"
+	}
+
 	return fmt.Sprintf(`<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -174,31 +195,31 @@ func loginPageHTML(appName, errMsg string) string {
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-         background: #0f1117; color: #e2e8f0; min-height: 100vh;
+         background: %s; color: #e2e8f0; min-height: 100vh;
          display: flex; align-items: center; justify-content: center; }
   .container { width: 380px; }
   .logo { text-align: center; margin-bottom: 32px; }
   .logo h1 { font-size: 22px; color: #94a3b8; font-weight: 500; }
-  .logo .badge { display: inline-block; background: #1e293b;
-                 border: 1px solid #334155; color: #64748b;
+  .logo .badge { display: inline-block; background: %s;
+                 border: 1px solid #334155; color: #94a3b8;
                  font-size: 11px; padding: 2px 8px; border-radius: 4px;
                  margin-top: 6px; letter-spacing: 1px; text-transform: uppercase; }
-  .card { background: #1e293b; border: 1px solid #334155;
+  .card { background: %s; border: 1px solid #334155;
           border-radius: 12px; padding: 36px; }
   .card h2 { font-size: 18px; font-weight: 600; margin-bottom: 6px; }
   .card p { color: #64748b; font-size: 14px; margin-bottom: 28px; }
   .field { margin-bottom: 18px; }
   .field label { display: block; font-size: 13px; color: #94a3b8; margin-bottom: 6px; }
-  .field input { width: 100%%; padding: 10px 14px;
-                 background: #0f1117; border: 1px solid #334155;
+  .field input { width: 100%%%%; padding: 10px 14px;
+                 background: %s; border: 1px solid #334155;
                  border-radius: 8px; color: #e2e8f0; font-size: 14px;
                  outline: none; transition: border-color 0.15s; }
-  .field input:focus { border-color: #3b82f6; }
-  .btn { width: 100%%; padding: 11px;
-         background: #3b82f6; color: white; border: none;
+  .field input:focus { border-color: %s; }
+  .btn { width: 100%%%%; padding: 11px;
+         background: %s; color: white; border: none;
          border-radius: 8px; font-size: 14px; font-weight: 500;
          cursor: pointer; transition: background 0.15s; }
-  .btn:hover { background: #2563eb; }
+  .btn:hover { filter: brightness(1.1); }
   .error { background: #7f1d1d; border: 1px solid #dc2626;
            border-radius: 8px; padding: 10px 14px;
            font-size: 13px; color: #fca5a5; margin-bottom: 20px; }
@@ -209,7 +230,7 @@ func loginPageHTML(appName, errMsg string) string {
 <div class="container">
   <div class="logo">
     <h1>%s</h1>
-    <span class="badge">Internal Use Only</span>
+    <span class="badge">%s</span>
   </div>
   <div class="card">
     <h2>Sign In</h2>
@@ -230,5 +251,5 @@ func loginPageHTML(appName, errMsg string) string {
   <div class="footer">Powered by InternalOps v3.2.1 • IT Helpdesk: ext. 4400</div>
 </div>
 </body>
-</html>`, appName, appName, errHTML)
+</html>`, appName, bgColor, cardColor, cardColor, bgColor, accentColor, accentColor, appName, badgeText, errHTML)
 }
