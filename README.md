@@ -30,14 +30,11 @@ PhantomMesh spins up honeypots as isolated containers, sends every keystroke, lo
 [Deception Catalog](#-deception-catalog) •
 [API](#-api-reference) •
 [Security](#-security-model) •
-[Docs](#-documentation) •
 [Roadmap](#-roadmap)
 
 </div>
 
 ---
-
-> 📚 **New here?** The [complete guide in `docs/`](docs/README.md) explains the whole project — concepts, architecture, every component, data model, security and interview prep — in reading order.
 
 ## 🎯 Why PhantomMesh?
 
@@ -431,7 +428,6 @@ phantom-mesh/
 ├── infra/
 │   ├── postgres/init.sql       # 🐘 Schema: honeypots · sessions · events · alerts · fingerprints
 │   └── neo4j/init.cypher       # 🕸️ Graph constraints
-├── docs/                       # 📚 The complete project guide
 ├── scripts/setup_dev.sh        # 🛠️ One-shot setup (generates secrets into .env)
 ├── .env.example                # ⚙️ Every configuration variable, documented
 └── docker-compose.yml          # 🐳 Full stack (honeypots, API, web, stores, socket proxy)
@@ -460,24 +456,6 @@ PhantomMesh deploys services that are **meant to be attacked**, so the platform 
 - 🧱 Run it on infrastructure you own, isolated from production networks
 - 🌐 Only publish the honeypot ports; keep the API (8080) and console (3000) behind a VPN or firewall
 - ⚖️ Follow the laws and policies that apply to collecting attacker data where you operate
-
----
-
-## 📚 Documentation
-
-| | Guide | |
-|---|---|---|
-| 1 | [Concepts](docs/01-concepts.md) | Honeypots, deception, ATT&CK, fingerprinting, JWT, pub/sub, STIX |
-| 2 | [Architecture](docs/02-architecture.md) | Components, networks, startup, background workers |
-| 3 | [Life of an Attack](docs/03-attack-lifecycle.md) | One attack followed end to end |
-| 4 | [Backend Code Tour](docs/04-backend.md) | Every Go package and its key functions |
-| 5 | [Intelligence & Adaptive Deception](docs/05-intelligence.md) | Scoring, classification, alerts, Gemini, adaptive rules, STIX |
-| 6 | [Data Model](docs/06-data-model.md) | Postgres, Neo4j and Redis in detail |
-| 7 | [Honeypots](docs/07-honeypots.md) | Cowrie, OpenCanary, fake admin, event mappings |
-| 8 | [Frontend](docs/08-frontend.md) | Console pages, auth flow, live feed |
-| 9 | [Security](docs/09-security.md) | Threat model, controls, residual risks |
-| 10 | [Operations](docs/10-operations.md) | Setup, configuration, testing, troubleshooting |
-| 11 | [Interview Prep](docs/11-interview-prep.md) | Pitches, Q&A, trade-offs |
 
 ---
 
