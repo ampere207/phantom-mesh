@@ -72,6 +72,10 @@ func main() {
 	}
 	defer neo4jClient.Close(ctx)
 	log.Info("Neo4j connected")
+	if err := neo4jClient.EnsureSchema(ctx); err != nil {
+		// Usually means duplicate nodes already exist; the graph still works without constraints.
+		log.Warn("could not create Neo4j constraints", zap.Error(err))
+	}
 
 	var redisClient *redis.Client
 	log.Info("connecting to Redis...")
@@ -89,13 +93,22 @@ func main() {
 	defer redisClient.Close()
 	log.Info("Redis connected")
 
+	// ── Schema migrations ─────────────────────────────────────────────────────
+	applied, err := repositories.Migrate(ctx, pgPool)
+	if err != nil {
+		log.Fatal("database migration failed", zap.Error(err))
+	}
+	log.Info("database schema up to date", zap.Int("migrations_applied", applied))
+
 	// ── Repositories ──────────────────────────────────────────────────────────
 	honeypotRepo := repositories.NewHoneypotRepository(pgPool)
 	sessionRepo := repositories.NewSessionRepository(pgPool)
 	eventRepo := repositories.NewEventRepository(pgPool)
+	alertRepo := repositories.NewAlertRepository(pgPool)
+	intelRepo := repositories.NewIntelRepository(pgPool)
 
 	// ── Docker client ─────────────────────────────────────────────────────────
-	log.Info("connecting to Docker daemon...")
+	log.Info("connecting to Docker daemon...", zap.String("docker_host", cfg.Docker.Host))
 	dockerClient, err := utils.NewDockerClient()
 	if err != nil {
 		log.Fatal("docker client failed", zap.Error(err))
@@ -108,15 +121,30 @@ func main() {
 	log.Info("Docker daemon connected", zap.String("network", cfg.Docker.Network))
 
 	// ── Orchestration layer ───────────────────────────────────────────────────
-	registry := orchestrator.NewRegistry()
+	registry := orchestrator.NewRegistry(cfg.Docker)
 	orch := orchestrator.New(cfg, log, dockerClient, registry, honeypotRepo, neo4jClient)
 
-	// Start lifecycle monitor in background.
-	lifecycleMonitor := orchestrator.NewLifecycleMonitor(orch, honeypotRepo, log)
-	go lifecycleMonitor.Start(ctx)
+	// Register the compose-managed sensors so their telemetry is accepted.
+	orch.RegisterStatic(ctx, cfg.Static)
 
 	// ── Telemetry pipeline ────────────────────────────────────────────────────
-	pipeline := telemetry.NewPipeline(log, registry, eventRepo, sessionRepo, honeypotRepo, neo4jClient, redisClient, orch)
+	pipeline := telemetry.NewPipeline(cfg, log, registry, eventRepo, sessionRepo, honeypotRepo,
+		alertRepo, intelRepo, neo4jClient, redisClient, orch)
+	if pipeline.GeminiEnabled() {
+		log.Info("AI session summaries enabled", zap.String("model", cfg.Gemini.Model))
+	} else {
+		log.Info("GEMINI_API_KEY not set — using heuristic session summaries")
+	}
+
+	// Background workers.
+	publisher := pipeline.Publisher()
+	lifecycleMonitor := orchestrator.NewLifecycleMonitor(orch, honeypotRepo, log,
+		func(ctx context.Context, id, status string) {
+			_ = publisher.PublishStatusUpdate(ctx, id, status)
+		})
+	go lifecycleMonitor.Start(ctx)
+	go pipeline.StartSessionReaper(ctx)
+	go pipeline.Adaptive().StartDecoyJanitor(ctx)
 
 	// ── WebSocket hub ─────────────────────────────────────────────────────────
 	wsHandler := handlers.NewWSHandler(log, redisClient)
@@ -127,19 +155,27 @@ func main() {
 		AppName:      "PhantomMesh API",
 		ReadTimeout:  cfg.Server.ReadTimeout,
 		WriteTimeout: cfg.Server.WriteTimeout,
-		ErrorHandler: fiberErrorHandler(log),
+		BodyLimit:    cfg.Server.BodyLimitBytes,
+		ErrorHandler: fiberErrorHandler(log, cfg.IsProduction()),
 	})
 
-	// ── Handlers ──────────────────────────────────────────────────────────────
-	honeypotHandler := handlers.NewHoneypotHandler(
-		log, orch, registry, honeypotRepo, sessionRepo, pipeline.Publisher(),
-	)
-	sessionHandler := handlers.NewSessionHandler(log, sessionRepo, eventRepo)
-	telemetryHandler := handlers.NewTelemetryHandler(log, pipeline, eventRepo)
-	topologyHandler := handlers.NewTopologyHandler(log, honeypotRepo, sessionRepo)
+	// ── Handlers & routes ─────────────────────────────────────────────────────
+	api.RegisterRoutes(app, cfg, log, api.Handlers{
+		Auth:         handlers.NewAuthHandler(log, cfg.Auth),
+		Honeypot:     handlers.NewHoneypotHandler(log, orch, registry, honeypotRepo, sessionRepo, publisher),
+		Session:      handlers.NewSessionHandler(log, sessionRepo, eventRepo, pipeline),
+		Telemetry:    handlers.NewTelemetryHandler(log, pipeline, eventRepo, redisClient),
+		Topology:     handlers.NewTopologyHandler(log, honeypotRepo, sessionRepo),
+		Alerts:       handlers.NewAlertHandler(log, alertRepo),
+		Intelligence: handlers.NewIntelligenceHandler(log, intelRepo, sessionRepo, neo4jClient, pipeline.GeminiEnabled()),
+		WS:           wsHandler,
+	})
 
-	// ── Routes ────────────────────────────────────────────────────────────────
-	api.RegisterRoutes(app, honeypotHandler, sessionHandler, telemetryHandler, topologyHandler, wsHandler)
+	if !cfg.IsProduction() {
+		if cfg.Auth.AdminPassword == config.DevAdminPassword || cfg.Auth.IngestToken == config.DevIngestToken || cfg.Auth.JWTSecret == config.DevJWTSecret {
+			log.Warn("running with development credentials — set ADMIN_PASSWORD, JWT_SECRET and INGEST_TOKEN before exposing PhantomMesh")
+		}
+	}
 
 	// ── Start server ──────────────────────────────────────────────────────────
 	addr := cfg.Server.Addr()
@@ -197,20 +233,27 @@ func buildLogger() *zap.Logger {
 }
 
 // fiberErrorHandler is the global error handler for unhandled panics/errors.
-func fiberErrorHandler(log *zap.Logger) fiber.ErrorHandler {
+// In production, internal error details are logged but never returned to clients.
+func fiberErrorHandler(log *zap.Logger, production bool) fiber.ErrorHandler {
 	return func(c *fiber.Ctx, err error) error {
-		log.Error("unhandled fiber error",
-			zap.String("path", c.Path()),
-			zap.String("method", c.Method()),
-			zap.Error(err),
-		)
 		code := fiber.StatusInternalServerError
 		if e, ok := err.(*fiber.Error); ok {
 			code = e.Code
 		}
+		message := err.Error()
+		if code >= 500 {
+			log.Error("unhandled fiber error",
+				zap.String("path", c.Path()),
+				zap.String("method", c.Method()),
+				zap.Error(err),
+			)
+			if production {
+				message = "an internal error occurred"
+			}
+		}
 		return c.Status(code).JSON(fiber.Map{
 			"error":   "INTERNAL_ERROR",
-			"message": err.Error(),
+			"message": message,
 			"ts":      time.Now().Unix(),
 		})
 	}

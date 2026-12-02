@@ -1,5 +1,7 @@
 -- PhantomMesh PostgreSQL Schema
 -- Phase 1: Core deception platform tables
+-- Later schema changes are applied by the API at startup (apps/api/repositories/migrate.go);
+-- they are also folded in here so fresh databases start complete. Both paths are idempotent.
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
@@ -54,6 +56,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     asn              VARCHAR(64)      NOT NULL DEFAULT '',
     asn_org          VARCHAR(256)     NOT NULL DEFAULT '',
     threat_score     INTEGER          NOT NULL DEFAULT 0,
+    fingerprint      VARCHAR(128)     NOT NULL DEFAULT '',
+    sophistication   VARCHAR(64)      NOT NULL DEFAULT '',
+    behavioral_summary TEXT           NOT NULL DEFAULT '',
     tags             JSONB            NOT NULL DEFAULT '[]',
     event_count      BIGINT           NOT NULL DEFAULT 0,
     started_at       TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
@@ -91,6 +96,7 @@ CREATE TABLE IF NOT EXISTS telemetry_events (
     user_agent       TEXT             NOT NULL DEFAULT '',
     mitre_tactic     VARCHAR(128)     NOT NULL DEFAULT '',
     mitre_technique  VARCHAR(64)      NOT NULL DEFAULT '',
+    auth_success     BOOLEAN,
     raw              TEXT             NOT NULL DEFAULT '',
     timestamp        TIMESTAMPTZ      NOT NULL DEFAULT NOW()
 );
@@ -135,6 +141,10 @@ CREATE INDEX IF NOT EXISTS idx_alerts_created_at ON alerts(created_at DESC);
 CREATE TABLE IF NOT EXISTS attacker_fingerprints (
     id               UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     session_id       UUID             NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    attacker_ip      VARCHAR(64)      NOT NULL DEFAULT '',
+    fingerprint      VARCHAR(128)     NOT NULL DEFAULT '',
+    sophistication   VARCHAR(64)      NOT NULL DEFAULT '',
+    threat_score     INTEGER          NOT NULL DEFAULT 0,
     os_guess         VARCHAR(128)     NOT NULL DEFAULT '',
     tool_guess       VARCHAR(128)     NOT NULL DEFAULT '',
     ttps             TEXT[]           NOT NULL DEFAULT '{}',

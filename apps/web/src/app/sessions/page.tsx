@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useState, useCallback } from "react";
 import dynamic from "next/dynamic";
-import { Terminal, Clock, Globe, AlertTriangle, ChevronDown, X } from "lucide-react";
+import { Terminal, Globe, AlertTriangle, X } from "lucide-react";
 import { sessionApi, Session, TelemetryEvent } from "@/lib/api";
 import {
   StatusBadge,

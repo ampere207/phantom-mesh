@@ -16,6 +16,8 @@ from pathlib import Path
 COWRIE_LOG = os.environ.get("COWRIE_LOG", "/cowrie/var/log/cowrie/cowrie.json")
 API_URL = os.environ.get("PHANTOMMESH_API_URL", "http://api:8080")
 HONEYPOT_ID = os.environ.get("PHANTOMMESH_HONEYPOT_ID", "")
+INGEST_TOKEN = os.environ.get("PHANTOMMESH_INGEST_TOKEN", "")
+MAX_ATTEMPTS = 4  # per event, with exponential backoff
 INGEST_ENDPOINT = f"{API_URL}/api/v1/telemetry/ingest"
 RETRY_DELAY = 5  # seconds between retries
 POLL_INTERVAL = 0.5  # seconds between log polls
@@ -49,19 +51,37 @@ def ship_event(raw_line: str) -> bool:
     }
 
     body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        INGEST_ENDPOINT,
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+    return post_with_retry(body)
 
-    try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            return resp.status in (200, 201)
-    except urllib.error.URLError as e:
-        print(f"[forwarder] ship error: {e}", flush=True)
-        return False
+
+def post_with_retry(body: bytes) -> bool:
+    """POST to the ingest endpoint, retrying transient failures (API restarting,
+    network blips) so events are not silently dropped. 4xx responses are not retried."""
+    delay = 1.0
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        req = urllib.request.Request(
+            INGEST_ENDPOINT,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "X-PhantomMesh-Token": INGEST_TOKEN,
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status in (200, 201)
+        except urllib.error.HTTPError as e:
+            if 400 <= e.code < 500:
+                print(f"[forwarder] rejected by API: HTTP {e.code}", flush=True)
+                return False
+            print(f"[forwarder] ship error (attempt {attempt}): HTTP {e.code}", flush=True)
+        except urllib.error.URLError as e:
+            print(f"[forwarder] ship error (attempt {attempt}): {e}", flush=True)
+        if attempt < MAX_ATTEMPTS:
+            time.sleep(delay)
+            delay *= 2
+    return False
 
 
 def tail_log(path: str):

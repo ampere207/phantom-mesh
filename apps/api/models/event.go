@@ -55,8 +55,13 @@ type TelemetryEvent struct {
 	UserAgent   string                 `json:"user_agent,omitempty" db:"user_agent"`
 	MITRETactic string                 `json:"mitre_tactic,omitempty" db:"mitre_tactic"`
 	MITRETech   string                 `json:"mitre_technique,omitempty" db:"mitre_technique"`
-	Raw         string                 `json:"raw,omitempty" db:"raw"`
-	Timestamp   time.Time              `json:"timestamp" db:"timestamp"`
+	// AuthSuccess is set for authentication events: true = login accepted, false = rejected.
+	AuthSuccess *bool `json:"auth_success,omitempty" db:"auth_success"`
+	// ClientVersion carries the attacker's client banner (e.g. SSH version string).
+	// It is copied onto the session and not stored per event.
+	ClientVersion string    `json:"client_version,omitempty" db:"-"`
+	Raw           string    `json:"raw,omitempty" db:"raw"`
+	Timestamp     time.Time `json:"timestamp" db:"timestamp"`
 }
 
 // RawIngestEvent is the envelope received from honeypot adapters before normalization.
@@ -70,16 +75,16 @@ type RawIngestEvent struct {
 
 // Alert is a threat intelligence alert derived from one or more events.
 type Alert struct {
-	ID          uuid.UUID  `json:"id" db:"id"`
-	SessionID   uuid.UUID  `json:"session_id" db:"session_id"`
-	HoneypotID  uuid.UUID  `json:"honeypot_id" db:"honeypot_id"`
-	Title       string     `json:"title" db:"title"`
-	Description string     `json:"description" db:"description"`
-	Severity    Severity   `json:"severity" db:"severity"`
+	ID          uuid.UUID   `json:"id" db:"id"`
+	SessionID   uuid.UUID   `json:"session_id" db:"session_id"`
+	HoneypotID  uuid.UUID   `json:"honeypot_id" db:"honeypot_id"`
+	Title       string      `json:"title" db:"title"`
+	Description string      `json:"description" db:"description"`
+	Severity    Severity    `json:"severity" db:"severity"`
 	EventIDs    []uuid.UUID `json:"event_ids" db:"event_ids"`
-	MITRETactic string     `json:"mitre_tactic,omitempty" db:"mitre_tactic"`
-	MITRETech   string     `json:"mitre_technique,omitempty" db:"mitre_technique"`
-	IsResolved  bool       `json:"is_resolved" db:"is_resolved"`
-	CreatedAt   time.Time  `json:"created_at" db:"created_at"`
-	ResolvedAt  *time.Time `json:"resolved_at,omitempty" db:"resolved_at"`
+	MITRETactic string      `json:"mitre_tactic,omitempty" db:"mitre_tactic"`
+	MITRETech   string      `json:"mitre_technique,omitempty" db:"mitre_technique"`
+	IsResolved  bool        `json:"is_resolved" db:"is_resolved"`
+	CreatedAt   time.Time   `json:"created_at" db:"created_at"`
+	ResolvedAt  *time.Time  `json:"resolved_at,omitempty" db:"resolved_at"`
 }

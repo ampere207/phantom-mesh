@@ -3,52 +3,72 @@ package cowrie
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
+	"github.com/phantommesh/api/honeypots"
 	"github.com/phantommesh/api/models"
 )
 
 // Adapter implements the honeypots.Adapter interface for Cowrie SSH/Telnet honeypots.
 // Cowrie is a medium-interaction honeypot that emulates an SSH/Telnet server.
-type Adapter struct{}
-
-func New() *Adapter {
-	return &Adapter{}
+// The image is PhantomMesh's own Cowrie build (services/cowrie), which bundles the
+// telemetry forwarder sidecar — the upstream cowrie/cowrie image does not.
+type Adapter struct {
+	image string
 }
 
-func (a *Adapter) Type() models.HoneypotType {
-	return models.HoneypotTypeCowrie
+func New(image string) *Adapter {
+	return &Adapter{image: image}
 }
 
-func (a *Adapter) ImageName() string {
-	return "cowrie/cowrie:latest"
+const (
+	defaultHostname   = "ubuntu-server-01"
+	defaultSSHVersion = "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.4"
+)
+
+var hostnamePool = []string{
+	"ubuntu-server-01", "web-prod-03", "db-replica-02", "ci-runner-07",
+	"bastion-01", "k8s-node-04", "backup-srv-02", "jump-host-eu1",
 }
 
-func (a *Adapter) DefaultPort() int {
-	return 2222
+var sshVersionPool = []string{
+	"SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.4",
+	"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5",
+	"SSH-2.0-OpenSSH_8.4p1 Debian-5+deb11u3",
+	"SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3",
+	"SSH-2.0-OpenSSH_7.4",
 }
 
-func (a *Adapter) Protocol() models.Protocol {
-	return models.ProtocolSSH
+func (a *Adapter) Type() models.HoneypotType { return models.HoneypotTypeCowrie }
+func (a *Adapter) ImageName() string         { return a.image }
+func (a *Adapter) DefaultPort() int          { return 2222 }
+func (a *Adapter) Protocol() models.Protocol { return models.ProtocolSSH }
+
+func (a *Adapter) Resources() honeypots.ResourceLimits {
+	return honeypots.ResourceLimits{MemoryMB: 512, CPUs: 0.5, PIDs: 256}
 }
 
+// ContainerEnv uses Cowrie's COWRIE_<SECTION>_<OPTION> environment overrides,
+// which take precedence over values in cowrie.cfg.
 func (a *Adapter) ContainerEnv(hp *models.Honeypot) []string {
-	hostname := "ubuntu-server"
-	if h, ok := hp.Config["hostname"].(string); ok {
-		hostname = h
-	}
+	hostname := honeypots.ConfigString(hp, "hostname", defaultHostname)
 	return []string{
 		fmt.Sprintf("COWRIE_HOSTNAME=%s", hostname),
-		"COWRIE_LISTEN_ENDPOINTS=tcp:2222:interface=0.0.0.0",
+		fmt.Sprintf("COWRIE_HONEYPOT_HOSTNAME=%s", hostname),
+		fmt.Sprintf("COWRIE_SHELL_HOSTNAME=%s", hostname),
+		fmt.Sprintf("COWRIE_SSH_VERSION=%s", honeypots.ConfigString(hp, "ssh_version", defaultSSHVersion)),
 	}
 }
 
 func (a *Adapter) ContainerLabels(hp *models.Honeypot) map[string]string {
-	return map[string]string{
-		"phantommesh.honeypot.id":   hp.ID.String(),
-		"phantommesh.honeypot.type": string(hp.Type),
-		"phantommesh.managed":       "true",
+	return honeypots.StandardLabels(hp)
+}
+
+// RotateBanner gives the SSH server a new hostname and version banner.
+func (a *Adapter) RotateBanner(hp *models.Honeypot, seed int) map[string]interface{} {
+	return map[string]interface{}{
+		"hostname":    honeypots.PickDifferent(hostnamePool, honeypots.ConfigString(hp, "hostname", defaultHostname), seed),
+		"ssh_version": honeypots.PickDifferent(sshVersionPool, honeypots.ConfigString(hp, "ssh_version", defaultSSHVersion), seed+1),
 	}
 }
 
@@ -71,9 +91,11 @@ func (a *Adapter) NormalizeEvent(raw *models.RawIngestEvent) (*models.TelemetryE
 		Raw:        raw.Raw,
 	}
 
-	// Extract attacker IP.
 	if ip, ok := raw.Data["src_ip"].(string); ok {
-		event.AttackerIP = ip
+		event.AttackerIP = honeypots.NormalizeIP(ip)
+	}
+	if proto, ok := raw.Data["protocol"].(string); ok && proto == "telnet" {
+		event.Protocol = models.ProtocolTelnet
 	}
 
 	// Map Cowrie event IDs to our normalized EventType.
@@ -85,9 +107,15 @@ func (a *Adapter) NormalizeEvent(raw *models.RawIngestEvent) (*models.TelemetryE
 		event.MITRETactic = "Reconnaissance"
 		event.MITRETech = "T1046"
 
+	case "cowrie.client.version":
+		event.EventType = models.EventTypeConnection
+		event.Severity = models.SeverityInfo
+		event.ClientVersion, _ = raw.Data["version"].(string)
+
 	case "cowrie.login.success":
 		event.EventType = models.EventTypeAuthentication
-		event.Severity = models.SeverityMedium
+		event.Severity = models.SeverityHigh
+		event.AuthSuccess = honeypots.BoolPtr(true)
 		event.Username, _ = raw.Data["username"].(string)
 		event.Password, _ = raw.Data["password"].(string)
 		event.MITRETactic = "Initial Access"
@@ -96,22 +124,36 @@ func (a *Adapter) NormalizeEvent(raw *models.RawIngestEvent) (*models.TelemetryE
 	case "cowrie.login.failed":
 		event.EventType = models.EventTypeAuthentication
 		event.Severity = models.SeverityLow
+		event.AuthSuccess = honeypots.BoolPtr(false)
 		event.Username, _ = raw.Data["username"].(string)
 		event.Password, _ = raw.Data["password"].(string)
+		event.MITRETactic = "Credential Access"
+		event.MITRETech = "T1110"
 
-	case "cowrie.command.input":
+	case "cowrie.command.input", "cowrie.command.failed":
 		event.EventType = models.EventTypeCommand
-		event.Severity = models.SeverityMedium
 		event.Command, _ = raw.Data["input"].(string)
-		event.MITRETactic = "Execution"
-		event.MITRETech = "T1059"
+		cls := honeypots.ClassifyCommand(event.Command)
+		event.Severity = cls.Severity
+		event.MITRETactic = cls.Tactic
+		event.MITRETech = cls.Technique
 
-	case "cowrie.session.file_download":
+	case "cowrie.session.file_download", "cowrie.session.file_upload":
 		event.EventType = models.EventTypeFileDownload
-		event.Severity = models.SeverityHigh
+		// Malware staging on a compromised host is the most severe thing Cowrie can see.
+		event.Severity = models.SeverityCritical
 		event.FilePath, _ = raw.Data["url"].(string)
+		if event.FilePath == "" {
+			event.FilePath, _ = raw.Data["filename"].(string)
+		}
 		event.MITRETactic = "Command and Control"
 		event.MITRETech = "T1105"
+
+	case "cowrie.direct-tcpip.request":
+		event.EventType = models.EventTypeCustom
+		event.Severity = models.SeverityMedium
+		event.MITRETactic = "Command and Control"
+		event.MITRETech = "T1090"
 
 	case "cowrie.session.closed":
 		event.EventType = models.EventTypeDisconnection
@@ -125,63 +167,10 @@ func (a *Adapter) NormalizeEvent(raw *models.RawIngestEvent) (*models.TelemetryE
 }
 
 func (a *Adapter) HealthCheck(ctx context.Context, hp *models.Honeypot) error {
-	// For Phase 1, health check is container-status based (done at orchestrator level).
-	// Phase 2 will add TCP dial checks.
-	return nil
+	return honeypots.TCPHealthCheck(ctx, honeypots.HealthHost(hp), a.DefaultPort())
 }
 
 func (a *Adapter) Teardown(ctx context.Context, hp *models.Honeypot) error {
 	// Cowrie requires no special teardown beyond container removal.
 	return nil
-}
-
-// BuildCowrieConfig generates a cowrie.cfg content string for dynamic configuration.
-func BuildCowrieConfig(hp *models.Honeypot) string {
-	hostname := "ubuntu-server"
-	if h, ok := hp.Config["hostname"].(string); ok {
-		hostname = h
-	}
-
-	motd := "Welcome to Ubuntu 22.04.3 LTS"
-	if m, ok := hp.Config["motd"].(string); ok {
-		motd = m
-	}
-
-	return fmt.Sprintf(`[honeypot]
-hostname = %s
-log_path = var/log/cowrie
-download_path = ${honeypot:state_path}/downloads
-share_path = share/cowrie
-state_path = var/lib/cowrie
-etc_path = etc
-contents_path = honeyfs
-txtcmds_path = txtcmds
-ttylog = true
-ttylog_path = ${honeypot:state_path}/tty
-interact_enabled = false
-timezone = UTC
-
-[output_jsonlog]
-enabled = true
-logfile = ${honeypot:log_path}/cowrie.json
-
-[output_stdout]
-enabled = false
-
-[ssh]
-enabled = true
-listen_endpoints = tcp:2222:interface=0.0.0.0
-version = SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.4
-
-[telnet]
-enabled = false
-
-[shell]
-hostname = %s
-motd = %s
-
-# Credential capture
-[output_localsyslog]
-enabled = false
-`, hostname, hostname, motd) + fmt.Sprintf("\n# Generated for honeypot %s at %s\n", hp.ID, time.Now().UTC().Format(time.RFC3339))
 }

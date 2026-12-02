@@ -51,9 +51,9 @@ func sourceToType(source string) models.HoneypotType {
 		return models.HoneypotTypeCowrie
 	case "opencanary":
 		return models.HoneypotTypeOpenCanary
-	case "fake_admin", "fake-admin":
+	case "fake_admin", "fake-admin", "admin", "devops":
 		return models.HoneypotTypeFakeAdmin
-	case "custom_api", "fake-api":
+	case "custom_api", "fake-api", "api", "saas":
 		return models.HoneypotTypeCustomAPI
 	default:
 		return models.HoneypotType(source)

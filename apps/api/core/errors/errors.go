@@ -8,16 +8,16 @@ import (
 
 // Error codes used throughout the platform.
 const (
-	ErrCodeNotFound          = "NOT_FOUND"
-	ErrCodeUnauthorized      = "UNAUTHORIZED"
-	ErrCodeForbidden         = "FORBIDDEN"
-	ErrCodeBadRequest        = "BAD_REQUEST"
-	ErrCodeInternal          = "INTERNAL_ERROR"
-	ErrCodeConflict          = "CONFLICT"
+	ErrCodeNotFound           = "NOT_FOUND"
+	ErrCodeUnauthorized       = "UNAUTHORIZED"
+	ErrCodeForbidden          = "FORBIDDEN"
+	ErrCodeBadRequest         = "BAD_REQUEST"
+	ErrCodeInternal           = "INTERNAL_ERROR"
+	ErrCodeConflict           = "CONFLICT"
 	ErrCodeServiceUnavailable = "SERVICE_UNAVAILABLE"
-	ErrCodeOrchestration     = "ORCHESTRATION_ERROR"
-	ErrCodeTelemetry         = "TELEMETRY_ERROR"
-	ErrCodeHoneypot          = "HONEYPOT_ERROR"
+	ErrCodeOrchestration      = "ORCHESTRATION_ERROR"
+	ErrCodeTelemetry          = "TELEMETRY_ERROR"
+	ErrCodeHoneypot           = "HONEYPOT_ERROR"
 )
 
 // APIError is a structured application error that carries HTTP status and domain context.

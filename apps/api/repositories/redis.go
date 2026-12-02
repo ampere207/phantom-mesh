@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/redis/go-redis/v9"
 	"github.com/phantommesh/api/core/config"
+	"github.com/redis/go-redis/v9"
 )
 
 // NewRedisClient initializes and verifies a Redis connection.

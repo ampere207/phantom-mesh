@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"html"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -14,16 +17,38 @@ import (
 // A convincing internal admin dashboard that captures attacker interactions.
 
 var (
-	appName     = getEnv("APP_NAME", "InternalOps Dashboard")
-	honeypotID  = getEnv("HONEYPOT_ID", "")
-	serviceType = getEnv("SERVICE_TYPE", "fake_admin")
-	apiURL      = getEnv("PHANTOMMESH_API_URL", "http://api:8080")
-	port        = getEnv("PORT", "9090")
+	appName      = getEnv("APP_NAME", "InternalOps Dashboard")
+	honeypotID   = getEnv("HONEYPOT_ID", getEnv("PHANTOMMESH_HONEYPOT_ID", ""))
+	serviceType  = getEnv("SERVICE_TYPE", "fake_admin")
+	apiURL       = getEnv("PHANTOMMESH_API_URL", "http://api:8080")
+	ingestToken  = getEnv("PHANTOMMESH_INGEST_TOKEN", "")
+	port         = getEnv("PORT", "9090")
+	serverBanner = getEnv("SERVER_BANNER", "nginx/1.18.0")
+	// Only trust X-Forwarded-For when the service sits behind a proxy you control;
+	// otherwise attackers could forge their source address.
+	trustProxy = getEnv("TRUST_PROXY", "false") == "true"
+	// telemetrySource tells the API which adapter normalizes these events.
+	telemetrySource = getEnv("TELEMETRY_SOURCE", defaultSource(serviceType))
 )
+
+func defaultSource(st string) string {
+	switch st {
+	case "custom_api", "api", "saas":
+		return "custom_api"
+	default:
+		return "fake_admin"
+	}
+}
 
 func main() {
 	log.Printf("[%s] Starting %q on port %s", serviceType, appName, port)
 	log.Printf("[%s] Honeypot ID: %s", serviceType, honeypotID)
+	if honeypotID == "" {
+		log.Printf("[%s] WARNING: HONEYPOT_ID not set — the API will reject this service's telemetry", serviceType)
+	}
+	if ingestToken == "" {
+		log.Printf("[%s] WARNING: PHANTOMMESH_INGEST_TOKEN not set — the API will reject this service's telemetry", serviceType)
+	}
 
 	mux := http.NewServeMux()
 
@@ -72,13 +97,13 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 
 		// Always reject — deceptive service never grants access.
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprintf(w, loginPageHTML(appName, "Invalid credentials. Please try again."))
+		fmt.Fprint(w, loginPageHTML(appName, "Invalid credentials. Please try again."))
 		return
 	}
 
 	shipEvent("http_request", r, nil)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprintf(w, loginPageHTML(appName, ""))
+	fmt.Fprint(w, loginPageHTML(appName, ""))
 }
 
 func handleDashboard(w http.ResponseWriter, r *http.Request) {
@@ -113,18 +138,39 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 
 func loggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		log.Printf("[%s] %s %s %s", serviceType, r.Method, r.URL.Path, r.RemoteAddr)
+		log.Printf("[%s] %s %s %s", serviceType, r.Method, r.URL.Path, clientIP(r))
+		// Look like an ordinary web server, not a Go program.
+		w.Header().Set("Server", serverBanner)
 		next.ServeHTTP(w, r)
 	})
 }
 
+// clientIP returns the caller's IP without the port. X-Forwarded-For is honored
+// only when TRUST_PROXY=true.
+func clientIP(r *http.Request) string {
+	if trustProxy {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			first := strings.TrimSpace(strings.Split(xff, ",")[0])
+			if ip := net.ParseIP(first); ip != nil {
+				return ip.String()
+			}
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
+		return ip.String()
+	}
+	return host
+}
+
 // shipEvent sends a telemetry event to the PhantomMesh ingest API.
 func shipEvent(eventType string, r *http.Request, extra map[string]interface{}) {
-	clientIP := r.RemoteAddr
-
 	data := map[string]interface{}{
 		"event_type": eventType,
-		"client_ip":  clientIP,
+		"client_ip":  clientIP(r),
 		"method":     r.Method,
 		"path":       r.URL.Path,
 		"user_agent": r.UserAgent(),
@@ -134,25 +180,42 @@ func shipEvent(eventType string, r *http.Request, extra map[string]interface{}) 
 	}
 
 	payload := map[string]interface{}{
-		"source":      serviceType,
+		"source":      telemetrySource,
 		"honeypot_id": honeypotID,
 		"timestamp":   time.Now().UTC().Format(time.RFC3339),
 		"data":        data,
-		"raw":         fmt.Sprintf("%s %s %s", r.Method, r.URL.Path, r.RemoteAddr),
+		"raw":         fmt.Sprintf("%s %s %s", r.Method, r.URL.Path, clientIP(r)),
 	}
 
 	body, _ := json.Marshal(payload)
 	endpoint := apiURL + "/api/v1/telemetry/ingest"
 
 	go func() {
-		resp, err := http.Post(endpoint, "application/json", bytes.NewReader(body))
-		if err != nil {
-			log.Printf("[%s] telemetry error: %v", serviceType, err)
-			return
+		for attempt := 0; attempt < 3; attempt++ {
+			req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+			if err != nil {
+				return
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-PhantomMesh-Token", ingestToken)
+			resp, err := telemetryClient.Do(req)
+			if err == nil {
+				resp.Body.Close()
+				if resp.StatusCode < 500 {
+					if resp.StatusCode >= 400 {
+						log.Printf("[%s] telemetry rejected: HTTP %d", serviceType, resp.StatusCode)
+					}
+					return
+				}
+			} else {
+				log.Printf("[%s] telemetry error: %v", serviceType, err)
+			}
+			time.Sleep(time.Duration(attempt+1) * time.Second)
 		}
-		resp.Body.Close()
 	}()
 }
+
+var telemetryClient = &http.Client{Timeout: 5 * time.Second}
 
 func getEnv(key, def string) string {
 	if v := os.Getenv(key); v != "" {
@@ -162,14 +225,15 @@ func getEnv(key, def string) string {
 }
 
 func loginPageHTML(appName, errMsg string) string {
+	safeName := html.EscapeString(appName)
 	errHTML := ""
 	if errMsg != "" {
-		errHTML = fmt.Sprintf(`<div class="error">%s</div>`, errMsg)
+		errHTML = fmt.Sprintf(`<div class="error">%s</div>`, html.EscapeString(errMsg))
 	}
 
 	// Visual profiles
-	bgColor := "#0f1117"    // Default: Dark
-	cardColor := "#1e293b"  // Default: Slate
+	bgColor := "#0f1117"     // Default: Dark
+	cardColor := "#1e293b"   // Default: Slate
 	accentColor := "#3b82f6" // Default: Blue
 	badgeText := "Internal Use Only"
 
@@ -210,12 +274,12 @@ func loginPageHTML(appName, errMsg string) string {
   .card p { color: #64748b; font-size: 14px; margin-bottom: 28px; }
   .field { margin-bottom: 18px; }
   .field label { display: block; font-size: 13px; color: #94a3b8; margin-bottom: 6px; }
-  .field input { width: 100%%%%; padding: 10px 14px;
+  .field input { width: 100%%; padding: 10px 14px;
                  background: %s; border: 1px solid #334155;
                  border-radius: 8px; color: #e2e8f0; font-size: 14px;
                  outline: none; transition: border-color 0.15s; }
   .field input:focus { border-color: %s; }
-  .btn { width: 100%%%%; padding: 11px;
+  .btn { width: 100%%; padding: 11px;
          background: %s; color: white; border: none;
          border-radius: 8px; font-size: 14px; font-weight: 500;
          cursor: pointer; transition: background 0.15s; }
@@ -251,5 +315,5 @@ func loginPageHTML(appName, errMsg string) string {
   <div class="footer">Powered by InternalOps v3.2.1 • IT Helpdesk: ext. 4400</div>
 </div>
 </body>
-</html>`, appName, bgColor, cardColor, cardColor, bgColor, accentColor, accentColor, appName, badgeText, errHTML)
+</html>`, safeName, bgColor, cardColor, cardColor, bgColor, accentColor, accentColor, safeName, badgeText, errHTML)
 }

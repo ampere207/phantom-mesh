@@ -63,10 +63,10 @@ func buildTopologyGraph(
 	// Internet gateway node.
 	internetID := uuid.MustParse("00000000-0000-0000-0000-000000000001")
 	graph.Nodes = append(graph.Nodes, models.TopologyNode{
-		ID:    internetID,
-		Label: "Internet",
-		Type:  models.NodeTypeInternet,
-		Status: "active",
+		ID:       internetID,
+		Label:    "Internet",
+		Type:     models.NodeTypeInternet,
+		Status:   "active",
 		Metadata: map[string]interface{}{},
 		Position: models.TopologyPosition{X: 400, Y: 50},
 	})
@@ -78,9 +78,9 @@ func buildTopologyGraph(
 
 		statusStr := string(hp.Status)
 		graph.Nodes = append(graph.Nodes, models.TopologyNode{
-			ID:    hp.ID,
-			Label: hp.Name,
-			Type:  models.NodeTypeHoneypot,
+			ID:     hp.ID,
+			Label:  hp.Name,
+			Type:   models.NodeTypeHoneypot,
 			Status: statusStr,
 			Metadata: map[string]interface{}{
 				"type":              string(hp.Type),
@@ -107,9 +107,9 @@ func buildTopologyGraph(
 			attackerIDs[ip] = attackerID
 
 			graph.Nodes = append(graph.Nodes, models.TopologyNode{
-				ID:    attackerID,
-				Label: ip,
-				Type:  models.NodeTypeAttacker,
+				ID:     attackerID,
+				Label:  ip,
+				Type:   models.NodeTypeAttacker,
 				Status: string(s.Status),
 				Metadata: map[string]interface{}{
 					"threat_score": s.ThreatScore,

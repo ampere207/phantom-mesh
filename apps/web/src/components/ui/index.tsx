@@ -42,6 +42,7 @@ export function StatusBadge({ status }: StatusBadgeProps) {
     pending: { bg: "rgba(168,85,247,0.1)", color: "#c084fc", border: "rgba(168,85,247,0.25)" },
     closed: { bg: "rgba(75,85,99,0.15)", color: "#6b7280", border: "rgba(75,85,99,0.25)" },
     suspicious: { bg: "rgba(249,115,22,0.1)", color: "#fb923c", border: "rgba(249,115,22,0.25)" },
+    mutating: { bg: "rgba(168,85,247,0.1)", color: "#c084fc", border: "rgba(168,85,247,0.25)" },
   };
 
   const style = colors[status] || colors.stopped;
@@ -122,16 +123,18 @@ interface TimeAgoProps {
 }
 export function TimeAgo({ date, prefix = "" }: TimeAgoProps) {
   if (!date) return <span style={{ color: "var(--text-muted)" }}>—</span>;
+  let relative: string;
   try {
-    return (
-      <span style={{ color: "var(--text-secondary)", fontSize: "12px" }}>
-        {prefix}
-        {formatDistanceToNow(new Date(date), { addSuffix: true })}
-      </span>
-    );
+    relative = formatDistanceToNow(new Date(date), { addSuffix: true });
   } catch {
     return <span style={{ color: "var(--text-muted)" }}>—</span>;
   }
+  return (
+    <span style={{ color: "var(--text-secondary)", fontSize: "12px" }}>
+      {prefix}
+      {relative}
+    </span>
+  );
 }
 
 // ── Stat Card ─────────────────────────────────────────────────────────────────
