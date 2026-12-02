@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState } from "react";
 import ReactFlow, {
   Background,
   Controls,
@@ -70,35 +70,38 @@ export default function TopologyPage() {
 
   const { isConnected, lastMessage } = useWebSocket();
 
-  const fetchTopology = useCallback(async () => {
-    try {
-      const graph = await topologyApi.getGraph();
-      setNodes(graph.nodes.map(toReactFlowNode));
-      setEdges(graph.edges.map(toReactFlowEdge));
-      setNodeCount(graph.nodes.length);
-      setEdgeCount(graph.edges.length);
-    } catch (err) {
-      console.error("topology fetch error:", err);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const [refresh, setRefresh] = useState(0);
+  // Session and status updates on the live feed re-trigger the fetch.
+  const liveKey =
+    lastMessage?.type === "session_update" || lastMessage?.type === "status_update"
+      ? lastMessage.timestamp
+      : null;
 
   useEffect(() => {
-    fetchTopology();
-    const interval = setInterval(fetchTopology, 10000);
+    let cancelled = false;
+    (async () => {
+      try {
+        const graph = await topologyApi.getGraph();
+        if (cancelled) return;
+        setNodes(graph.nodes.map(toReactFlowNode));
+        setEdges(graph.edges.map(toReactFlowEdge));
+        setNodeCount(graph.nodes.length);
+        setEdgeCount(graph.edges.length);
+      } catch (err) {
+        console.error("topology fetch error:", err);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [refresh, liveKey, setNodes, setEdges]);
+
+  useEffect(() => {
+    const interval = setInterval(() => setRefresh((r) => r + 1), 10000);
     return () => clearInterval(interval);
-  }, [fetchTopology]);
-
-  // Refresh topology on live events.
-  useEffect(() => {
-    if (
-      lastMessage?.type === "session_update" ||
-      lastMessage?.type === "status_update"
-    ) {
-      fetchTopology();
-    }
-  }, [lastMessage, fetchTopology]);
+  }, []);
 
   return (
     <div style={{ height: "100vh", display: "flex", flexDirection: "column" }}>
@@ -147,7 +150,7 @@ export default function TopologyPage() {
                 {isConnected ? "Live" : "Offline"}
               </div>
               <button
-                onClick={fetchTopology}
+                onClick={() => setRefresh((r) => r + 1)}
                 className="btn btn-secondary"
                 style={{ padding: "6px 12px" }}
               >

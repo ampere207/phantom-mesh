@@ -1,10 +1,20 @@
 name: PhantomMesh — Cyber Deception Platform
 # Production-style local orchestration environment.
 # All deceptive services run in isolated containers with resource limits.
+#
+# Secrets and IDs come from .env (copy .env.example). The defaults below are for
+# local development only; the API refuses to start with them when ENVIRONMENT=production.
+
+x-ingest-token: &ingest-token ${INGEST_TOKEN:-dev-ingest-token-change-me}
+x-cowrie-id: &cowrie-id ${COWRIE_HONEYPOT_ID:-497f6eca-6276-4993-bfeb-53cbbbba6f08}
+x-opencanary-id: &opencanary-id ${OPENCANARY_HONEYPOT_ID:-6a2f41a3-c54c-4b8e-9d2d-1f1b2c3d4e51}
+x-fake-admin-id: &fake-admin-id ${FAKE_ADMIN_HONEYPOT_ID:-8c9d7e6f-5a4b-4c3d-8e2f-1a0b9c8d7e62}
 
 services:
 
   # ─── Core Infrastructure ────────────────────────────────────────────────────
+  # Data stores publish their ports on 127.0.0.1 only: reachable for local
+  # tooling, never from the network the honeypots are exposed to.
 
   postgres:
     image: postgres:16-alpine
@@ -15,7 +25,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-phantommesh}
       POSTGRES_DB: ${POSTGRES_DB:-phantommesh}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
@@ -31,18 +41,22 @@ services:
     image: redis:7-alpine
     container_name: phantommesh-redis
     restart: unless-stopped
-    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru --appendonly yes
+    command: >
+      redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru --appendonly yes
+      --requirepass ${REDIS_PASSWORD:-phantommesh}
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     networks:
       - phantommesh_internal
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD:-phantommesh}\" --no-auth-warning ping | grep PONG"]
       interval: 10s
       timeout: 3s
       retries: 5
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-phantommesh}
 
   neo4j:
     image: neo4j:5-community
@@ -55,8 +69,8 @@ services:
       NEO4J_server_memory_heap_initial__size: "512m"
       NEO4J_server_memory_heap_max__size: "1g"
     ports:
-      - "7474:7474"
-      - "7687:7687"
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
     volumes:
       - neo4j_data:/data
       - neo4j_logs:/logs
@@ -70,18 +84,49 @@ services:
       retries: 5
       start_period: 60s
 
+  # ─── Docker socket proxy ────────────────────────────────────────────────────
+  # The API never mounts the Docker socket itself. It talks to this proxy, which
+  # only allows the container / image / network endpoints orchestration needs
+  # (no exec, no volumes, no swarm, no system endpoints), on a private network.
+
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    container_name: phantommesh-docker-proxy
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1
+      IMAGES: 1
+      NETWORKS: 1
+      POST: 1
+      EXEC: 0
+      VOLUMES: 0
+      SERVICES: 0
+      SWARM: 0
+      SYSTEM: 0
+      SECRETS: 0
+      BUILD: 0
+      COMMIT: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - phantommesh_control
+    security_opt:
+      - no-new-privileges:true
+
   # ─── PhantomMesh API ────────────────────────────────────────────────────────
 
   api:
     build:
       context: ./apps/api
       dockerfile: Dockerfile
+    image: phantommesh/api:latest
     container_name: phantommesh-api
     restart: unless-stopped
     environment:
-      ENVIRONMENT: development
+      ENVIRONMENT: ${ENVIRONMENT:-development}
       SERVER_HOST: 0.0.0.0
       SERVER_PORT: 8080
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_USER: ${POSTGRES_USER:-phantommesh}
@@ -92,17 +137,37 @@ services:
       NEO4J_USER: neo4j
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:-phantommesh}
       REDIS_ADDR: redis:6379
-      DOCKER_HOST: unix:///var/run/docker.sock
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-phantommesh}
+      DOCKER_HOST: tcp://docker-proxy:2375
       DOCKER_NETWORK: phantommesh_deception
-      JWT_SECRET: ${JWT_SECRET:-change-this-in-production}
+      # Operator authentication
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-in-production}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-phantommesh}
+      # Honeypot → API authentication
+      INGEST_TOKEN: *ingest-token
+      TELEMETRY_CALLBACK_URL: http://api:8080
+      # Compose-managed sensors registered at startup
+      COWRIE_HONEYPOT_ID: *cowrie-id
+      OPENCANARY_HONEYPOT_ID: *opencanary-id
+      FAKE_ADMIN_HONEYPOT_ID: *fake-admin-id
+      # Images used for honeypots deployed at runtime (built by this file)
+      COWRIE_IMAGE: phantommesh/cowrie:latest
+      OPENCANARY_IMAGE: phantommesh/opencanary:latest
+      DECEPTIVE_IMAGE: phantommesh/deceptive:latest
+      # Intelligence
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      GEOIP_ENABLED: ${GEOIP_ENABLED:-false}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      ADAPTIVE_ENABLED: ${ADAPTIVE_ENABLED:-true}
+      ADAPTIVE_MAX_DECOYS: ${ADAPTIVE_MAX_DECOYS:-6}
     ports:
       - "8080:8080"
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
     networks:
       - phantommesh_internal
       - phantommesh_deception
+      - phantommesh_control
     depends_on:
       postgres:
         condition: service_healthy
@@ -110,6 +175,11 @@ services:
         condition: service_healthy
       neo4j:
         condition: service_started
+      docker-proxy:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
 
   # ─── PhantomMesh Web UI ─────────────────────────────────────────────────────
 
@@ -117,6 +187,7 @@ services:
     build:
       context: ./apps/web
       dockerfile: Dockerfile
+    image: phantommesh/web:latest
     container_name: phantommesh-web
     restart: unless-stopped
     environment:
@@ -131,6 +202,13 @@ services:
       - phantommesh_internal
     depends_on:
       - api
+    security_opt:
+      - no-new-privileges:true
+
+  # ─── Honeypots ──────────────────────────────────────────────────────────────
+  # Honeypots sit ONLY on the deception network. A compromised decoy can reach
+  # the API's ingest endpoint (which requires the ingest token) and nothing else:
+  # no databases, no Docker proxy, no web console.
 
   # ─── Cowrie SSH Honeypot ────────────────────────────────────────────────────
 
@@ -138,12 +216,15 @@ services:
     build:
       context: ./services/cowrie
       dockerfile: Dockerfile
+    image: phantommesh/cowrie:latest
     container_name: phantommesh-cowrie
     restart: unless-stopped
     environment:
       COWRIE_HOSTNAME: ubuntu-server-01
+      COWRIE_HONEYPOT_HOSTNAME: ubuntu-server-01
       PHANTOMMESH_API_URL: http://api:8080
-      PHANTOMMESH_HONEYPOT_ID: ${COWRIE_HONEYPOT_ID:-497f6eca-6276-4993-bfeb-53cbbbba6f08}
+      PHANTOMMESH_HONEYPOT_ID: *cowrie-id
+      PHANTOMMESH_INGEST_TOKEN: *ingest-token
     ports:
       - "2222:2222"
     volumes:
@@ -151,13 +232,15 @@ services:
       - cowrie_dl:/cowrie/var/lib/cowrie/downloads
     networks:
       - phantommesh_deception
-      - phantommesh_internal
+    security_opt:
+      - no-new-privileges:true
     # Resource limits — contain the deceptive service safely.
     deploy:
       resources:
         limits:
           memory: 512m
           cpus: "0.5"
+          pids: 256
 
   # ─── OpenCanary Multi-Protocol Honeypot ─────────────────────────────────────
 
@@ -165,11 +248,14 @@ services:
     build:
       context: ./services/opencanary
       dockerfile: Dockerfile
+    image: phantommesh/opencanary:latest
     container_name: phantommesh-opencanary
     restart: unless-stopped
     environment:
       PHANTOMMESH_API_URL: http://api:8080
-      PHANTOMMESH_HONEYPOT_ID: ${OPENCANARY_HONEYPOT_ID:-}
+      PHANTOMMESH_HONEYPOT_ID: *opencanary-id
+      PHANTOMMESH_INGEST_TOKEN: *ingest-token
+      OPENCANARY_NODE_ID: phantommesh-opencanary
     ports:
       - "8181:80"
       - "2121:21"
@@ -177,12 +263,14 @@ services:
       - opencanary_logs:/var/log/opencanary
     networks:
       - phantommesh_deception
-      - phantommesh_internal
+    security_opt:
+      - no-new-privileges:true
     deploy:
       resources:
         limits:
           memory: 256m
           cpus: "0.25"
+          pids: 128
 
   # ─── Fake Admin Panel ───────────────────────────────────────────────────────
 
@@ -192,24 +280,34 @@ services:
       dockerfile: Dockerfile
       args:
         SERVICE_TYPE: admin
+    image: phantommesh/deceptive:latest
     container_name: phantommesh-fake-admin
     restart: unless-stopped
     environment:
       APP_NAME: "InternalOps Dashboard"
       SERVICE_TYPE: admin
-      HONEYPOT_ID: ${FAKE_ADMIN_HONEYPOT_ID:-}
+      TELEMETRY_SOURCE: fake_admin
+      HONEYPOT_ID: *fake-admin-id
       PHANTOMMESH_API_URL: http://api:8080
+      PHANTOMMESH_INGEST_TOKEN: *ingest-token
+      SERVER_BANNER: nginx/1.18.0
       PORT: 9090
     ports:
       - "9090:9090"
     networks:
       - phantommesh_deception
-      - phantommesh_internal
+    # Static binary in a scratch image: needs no capabilities and no writable FS.
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     deploy:
       resources:
         limits:
           memory: 128m
           cpus: "0.1"
+          pids: 64
 
 # ─── Networks ──────────────────────────────────────────────────────────────────
 
@@ -217,13 +315,19 @@ networks:
   phantommesh_internal:
     name: phantommesh_internal
     driver: bridge
-    # Internal network — not exposed to host.
+    # Data stores, API and web console.
 
   phantommesh_deception:
     name: phantommesh_deception
     driver: bridge
     # Deception network — where honeypot containers run.
     # This is the network attackers interact with.
+
+  phantommesh_control:
+    name: phantommesh_control
+    driver: bridge
+    internal: true
+    # API ↔ Docker socket proxy only. No outbound access.
 
 # ─── Volumes ───────────────────────────────────────────────────────────────────
 

@@ -1,7 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
+import { AUTH_CHANGED_EVENT, clearSession, getUser } from "@/lib/auth";
 import {
   LayoutDashboard,
   Network,
@@ -11,6 +13,7 @@ import {
   Cpu,
   AlertTriangle,
   ChevronRight,
+  LogOut,
 } from "lucide-react";
 
 const NAV_ITEMS = [
@@ -27,6 +30,23 @@ const SECONDARY_ITEMS = [
 
 export function Sidebar() {
   const pathname = usePathname();
+  const [user, setUser] = useState<string | null>(null);
+
+  useEffect(() => {
+    const sync = () => setUser(getUser());
+    sync();
+    window.addEventListener(AUTH_CHANGED_EVENT, sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener(AUTH_CHANGED_EVENT, sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
+
+  const handleLogout = () => {
+    clearSession();
+    window.location.href = "/login";
+  };
 
   return (
     <aside
@@ -162,8 +182,26 @@ export function Sidebar() {
           <span style={{ color: "var(--text-secondary)" }}>Platform Active</span>
         </div>
         <div style={{ color: "var(--text-muted)", fontSize: "10px" }}>
-          PhantomMesh v1.0.0
+          PhantomMesh v1.1.0
         </div>
+        {user && (
+          <button
+            onClick={handleLogout}
+            className="sidebar-link"
+            style={{
+              marginTop: "10px",
+              width: "100%",
+              background: "transparent",
+              border: "1px solid var(--border-subtle)",
+              cursor: "pointer",
+              justifyContent: "flex-start",
+            }}
+            title="Sign out"
+          >
+            <LogOut size={13} />
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>Sign out · {user}</span>
+          </button>
+        )}
       </div>
     </aside>
   );

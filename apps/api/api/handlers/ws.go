@@ -41,8 +41,8 @@ func NewWSHandler(log *zap.Logger, redisClient *redis.Client) *WSHandler {
 
 // WSHandler wraps the hub and exposes the Fiber WebSocket handler function.
 type WSHandler struct {
-	hub  *WSHub
-	log  *zap.Logger
+	hub *WSHub
+	log *zap.Logger
 }
 
 // StartSubscriber begins listening on all Redis pub/sub channels and broadcasts

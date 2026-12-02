@@ -10,26 +10,39 @@ import (
 	"github.com/phantommesh/api/repositories"
 )
 
+// StatusChangeFunc is notified whenever reconciliation changes a honeypot's status.
+type StatusChangeFunc func(ctx context.Context, honeypotID, status string)
+
 // LifecycleMonitor runs a background goroutine that periodically checks the
-// health of all active honeypot containers and reconciles status with the database.
+// health of all honeypot containers and reconciles status with the database.
+// It is a reconciliation loop: desired state (DB) vs. actual state (Docker + TCP probe).
 type LifecycleMonitor struct {
 	orchestrator *Orchestrator
 	honeypotRepo *repositories.HoneypotRepository
 	log          *zap.Logger
 	interval     time.Duration
+	onChange     StatusChangeFunc
+	// failures counts consecutive failed health probes per honeypot.
+	failures map[string]int
 }
+
+// healthFailureThreshold is how many consecutive failed probes mark a honeypot degraded.
+const healthFailureThreshold = 2
 
 // NewLifecycleMonitor creates a monitor with the given reconciliation interval.
 func NewLifecycleMonitor(
 	orch *Orchestrator,
 	honeypotRepo *repositories.HoneypotRepository,
 	log *zap.Logger,
+	onChange StatusChangeFunc,
 ) *LifecycleMonitor {
 	return &LifecycleMonitor{
 		orchestrator: orch,
 		honeypotRepo: honeypotRepo,
 		log:          log,
 		interval:     30 * time.Second,
+		onChange:     onChange,
+		failures:     map[string]int{},
 	}
 }
 
@@ -61,29 +74,65 @@ func (m *LifecycleMonitor) reconcile(ctx context.Context) {
 	}
 
 	for _, hp := range honeypots {
-		// Only check honeypots that should be running.
-		if hp.Status != models.HoneypotStatusActive && hp.Status != models.HoneypotStatusDeploying {
+		switch hp.Status {
+		case models.HoneypotStatusActive, models.HoneypotStatusDeploying, models.HoneypotStatusDegraded:
+		case models.HoneypotStatusStopped, models.HoneypotStatusError:
+			// Compose-managed sensors can come back on their own (`docker compose up`).
+			if !IsStatic(hp) {
+				continue
+			}
+		default:
+			// stopped / error / pending / mutating are left alone.
 			continue
 		}
 
-		containerState, err := m.orchestrator.GetContainerStatus(ctx, hp.ID)
+		containerState, err := m.orchestrator.ContainerStatus(ctx, hp)
 		if err != nil {
 			m.log.Warn("lifecycle reconcile: error inspecting container",
-				zap.String("honeypot_id", hp.ID.String()),
-				zap.Error(err),
-			)
+				zap.String("honeypot_id", hp.ID.String()), zap.Error(err))
 			continue
 		}
 
-		// Detect drift: DB says active but container is gone/stopped.
-		if containerState.Status != models.HoneypotStatusActive &&
-			containerState.Status != models.HoneypotStatusDeploying {
-			m.log.Warn("lifecycle reconcile: drift detected — container not active",
-				zap.String("honeypot_id", hp.ID.String()),
-				zap.String("db_status", string(hp.Status)),
-				zap.String("actual_status", string(containerState.Status)),
-			)
-			_ = m.honeypotRepo.UpdateStatus(ctx, hp.ID, containerState.Status, hp.ContainerID)
+		desired := containerState.Status
+		if desired == models.HoneypotStatusActive {
+			// Container is running — is the service actually answering?
+			probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			herr := m.orchestrator.HealthCheck(probeCtx, hp)
+			cancel()
+			key := hp.ID.String()
+			if herr != nil {
+				m.failures[key]++
+				if m.failures[key] >= healthFailureThreshold {
+					desired = models.HoneypotStatusDegraded
+					m.log.Warn("lifecycle reconcile: health probe failing",
+						zap.String("honeypot", hp.Name), zap.Error(herr))
+				} else {
+					desired = hp.Status
+				}
+			} else {
+				delete(m.failures, key)
+			}
+		}
+
+		if desired == hp.Status {
+			continue
+		}
+
+		m.log.Warn("lifecycle reconcile: drift detected",
+			zap.String("honeypot_id", hp.ID.String()),
+			zap.String("db_status", string(hp.Status)),
+			zap.String("actual_status", string(desired)),
+		)
+		containerID := hp.ContainerID
+		if containerState.ContainerID != "" {
+			containerID = containerState.ContainerID
+		}
+		if err := m.honeypotRepo.UpdateStatus(ctx, hp.ID, desired, containerID); err != nil {
+			m.log.Warn("lifecycle reconcile: status update failed", zap.Error(err))
+			continue
+		}
+		if m.onChange != nil {
+			m.onChange(ctx, hp.ID.String(), string(desired))
 		}
 	}
 }

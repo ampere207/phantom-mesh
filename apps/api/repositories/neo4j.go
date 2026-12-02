@@ -98,8 +98,8 @@ func (c *Neo4jClient) RecordInteraction(ctx context.Context, sessionID, honeypot
 
 	_, err := session.ExecuteWrite(ctx, func(tx neo4j.ManagedTransaction) (any, error) {
 		query := `
-			MATCH (s:Session {id: $session_id})
-			MATCH (h:Honeypot {id: $honeypot_id})
+			MERGE (s:Session {id: $session_id})
+			MERGE (h:Honeypot {id: $honeypot_id})
 			MERGE (s)-[r:ATTACKED {event_type: $event_type}]->(h)
 			ON CREATE SET r.count = 1, r.first_at = timestamp()
 			ON MATCH SET r.count = r.count + 1, r.last_at = timestamp()
@@ -129,11 +129,11 @@ func (c *Neo4jClient) GetAttackPath(ctx context.Context, sessionID string) ([]ma
 		if err != nil {
 			return nil, err
 		}
-		var paths []map[string]any
+		paths := []map[string]any{}
 		for res.Next(ctx) {
 			paths = append(paths, res.Record().AsMap())
 		}
-		return paths, nil
+		return paths, res.Err()
 	})
 	if err != nil {
 		return nil, err
@@ -157,15 +157,100 @@ func (c *Neo4jClient) GetRelatedAttackers(ctx context.Context, ip string) ([]str
 		if err != nil {
 			return nil, err
 		}
-		var related []string
+		related := []string{}
 		for res.Next(ctx) {
-			val, _ := res.Record().Get("related_ip")
-			related = append(related, val.(string))
+			if val, ok := res.Record().Get("related_ip"); ok {
+				if s, ok := val.(string); ok {
+					related = append(related, s)
+				}
+			}
 		}
-		return related, nil
+		return related, res.Err()
 	})
 	if err != nil {
 		return nil, err
 	}
 	return result.([]string), nil
+}
+
+// LinkFingerprint attaches a session to its behavioral fingerprint node. Sessions
+// sharing a fingerprint node are very likely the same tool or operator.
+func (c *Neo4jClient) LinkFingerprint(ctx context.Context, sessionID, fingerprint, sophistication string) error {
+	session := c.Session(ctx)
+	defer session.Close(ctx)
+
+	_, err := session.ExecuteWrite(ctx, func(tx neo4j.ManagedTransaction) (any, error) {
+		query := `
+			MERGE (f:Fingerprint {hash: $hash})
+			ON CREATE SET f.first_seen = timestamp()
+			SET f.sophistication = $sophistication, f.last_seen = timestamp()
+			MERGE (s:Session {id: $session_id})
+			WITH f, s
+			OPTIONAL MATCH (s)-[old:EXHIBITS]->(other:Fingerprint)
+			WHERE other.hash <> $hash
+			DELETE old
+			MERGE (s)-[:EXHIBITS]->(f)
+		`
+		_, err := tx.Run(ctx, query, map[string]any{
+			"session_id":     sessionID,
+			"hash":           fingerprint,
+			"sophistication": sophistication,
+		})
+		return nil, err
+	})
+	return err
+}
+
+// GetFingerprintSiblings returns other attacker IPs whose sessions share a fingerprint with this IP.
+func (c *Neo4jClient) GetFingerprintSiblings(ctx context.Context, ip string) ([]string, error) {
+	session := c.Session(ctx)
+	defer session.Close(ctx)
+
+	result, err := session.ExecuteRead(ctx, func(tx neo4j.ManagedTransaction) (any, error) {
+		query := `
+			MATCH (a1:Attacker {ip: $ip})-[:INITIATED]->(:Session)-[:EXHIBITS]->(f:Fingerprint)
+			MATCH (a2:Attacker)-[:INITIATED]->(:Session)-[:EXHIBITS]->(f)
+			WHERE a1 <> a2
+			RETURN DISTINCT a2.ip AS related_ip
+		`
+		res, err := tx.Run(ctx, query, map[string]any{"ip": ip})
+		if err != nil {
+			return nil, err
+		}
+		related := []string{}
+		for res.Next(ctx) {
+			if val, ok := res.Record().Get("related_ip"); ok {
+				if s, ok := val.(string); ok {
+					related = append(related, s)
+				}
+			}
+		}
+		return related, res.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result.([]string), nil
+}
+
+// EnsureSchema creates the uniqueness constraints the graph relies on. Without
+// them, concurrent MERGEs for the same session or attacker can create duplicate
+// nodes. Idempotent; called at startup.
+func (c *Neo4jClient) EnsureSchema(ctx context.Context) error {
+	statements := []string{
+		"CREATE CONSTRAINT attacker_ip IF NOT EXISTS FOR (a:Attacker) REQUIRE a.ip IS UNIQUE",
+		"CREATE CONSTRAINT session_id IF NOT EXISTS FOR (s:Session) REQUIRE s.id IS UNIQUE",
+		"CREATE CONSTRAINT honeypot_id IF NOT EXISTS FOR (h:Honeypot) REQUIRE h.id IS UNIQUE",
+		"CREATE CONSTRAINT fingerprint_hash IF NOT EXISTS FOR (f:Fingerprint) REQUIRE f.hash IS UNIQUE",
+	}
+	session := c.driver.NewSession(ctx, neo4j.SessionConfig{AccessMode: neo4j.AccessModeWrite})
+	defer session.Close(ctx)
+
+	var firstErr error
+	for _, stmt := range statements {
+		if _, err := session.Run(ctx, stmt, nil); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("%s: %w", stmt, err)
+		}
+	}
+	return firstErr
 }

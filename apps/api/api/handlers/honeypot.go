@@ -1,7 +1,10 @@
 package handlers
 
 import (
+	"context"
+	"errors"
 	"net/http"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
@@ -14,7 +17,6 @@ import (
 	"github.com/phantommesh/api/telemetry"
 )
 
-// HoneypotHandler handles all honeypot management endpoints.
 type HoneypotHandler struct {
 	log          *zap.Logger
 	orchestrator *orchestrator.Orchestrator
@@ -42,7 +44,18 @@ func NewHoneypotHandler(
 	}
 }
 
-// ListTemplates GET /api/v1/templates
+// publishStatus broadcasts a status change without touching the request context:
+// Fiber recycles *fiber.Ctx once the handler returns, so goroutines must not use it.
+func (h *HoneypotHandler) publishStatus(id uuid.UUID, status string) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := h.publisher.PublishStatusUpdate(ctx, id.String(), status); err != nil {
+			h.log.Warn("failed to publish status update", zap.Error(err))
+		}
+	}()
+}
+
 func (h *HoneypotHandler) ListTemplates(c *fiber.Ctx) error {
 	templates := h.registry.Templates()
 	return c.JSON(fiber.Map{
@@ -51,12 +64,14 @@ func (h *HoneypotHandler) ListTemplates(c *fiber.Ctx) error {
 	})
 }
 
-// List GET /api/v1/honeypots
 func (h *HoneypotHandler) List(c *fiber.Ctx) error {
 	honeypots, err := h.honeypotRepo.List(c.Context())
 	if err != nil {
 		h.log.Error("listing honeypots", zap.Error(err))
 		return respondError(c, apierrors.Internal(err))
+	}
+	if honeypots == nil {
+		honeypots = []*models.Honeypot{}
 	}
 	return c.JSON(fiber.Map{
 		"honeypots": honeypots,
@@ -64,32 +79,24 @@ func (h *HoneypotHandler) List(c *fiber.Ctx) error {
 	})
 }
 
-// Deploy POST /api/v1/honeypots
 func (h *HoneypotHandler) Deploy(c *fiber.Ctx) error {
 	var req models.DeploymentRequest
 	if err := c.BodyParser(&req); err != nil {
 		return respondError(c, apierrors.BadRequest("invalid request body"))
 	}
-
-	if req.Name == "" || req.Type == "" || req.Protocol == "" {
-		return respondError(c, apierrors.BadRequest("name, type, and protocol are required"))
+	if req.Name == "" || req.Type == "" {
+		return respondError(c, apierrors.BadRequest("name and type are required"))
 	}
 
 	hp, err := h.orchestrator.Deploy(c.Context(), &req)
 	if err != nil {
-		h.log.Error("deploying honeypot", zap.Error(err))
-		return respondError(c, apierrors.OrchestrationError("deployment failed", err))
+		return h.orchestrationError(c, "deployment failed", err)
 	}
 
-	// Publish status update to live clients.
-	go func() {
-		_ = h.publisher.PublishStatusUpdate(c.Context(), hp.ID.String(), string(hp.Status))
-	}()
-
+	h.publishStatus(hp.ID, string(hp.Status))
 	return c.Status(http.StatusCreated).JSON(hp)
 }
 
-// GetByID GET /api/v1/honeypots/:id
 func (h *HoneypotHandler) GetByID(c *fiber.Ctx) error {
 	id, err := parseUUID(c, "id")
 	if err != nil {
@@ -103,7 +110,6 @@ func (h *HoneypotHandler) GetByID(c *fiber.Ctx) error {
 	return c.JSON(hp)
 }
 
-// Stop POST /api/v1/honeypots/:id/stop
 func (h *HoneypotHandler) Stop(c *fiber.Ctx) error {
 	id, err := parseUUID(c, "id")
 	if err != nil {
@@ -111,18 +117,13 @@ func (h *HoneypotHandler) Stop(c *fiber.Ctx) error {
 	}
 
 	if err := h.orchestrator.Stop(c.Context(), id); err != nil {
-		h.log.Error("stopping honeypot", zap.String("id", id.String()), zap.Error(err))
-		return respondError(c, apierrors.OrchestrationError("stop failed", err))
+		return h.orchestrationError(c, "stop failed", err)
 	}
 
-	go func() {
-		_ = h.publisher.PublishStatusUpdate(c.Context(), id.String(), string(models.HoneypotStatusStopped))
-	}()
-
+	h.publishStatus(id, string(models.HoneypotStatusStopped))
 	return c.JSON(fiber.Map{"message": "honeypot stopped", "id": id})
 }
 
-// Restart POST /api/v1/honeypots/:id/restart
 func (h *HoneypotHandler) Restart(c *fiber.Ctx) error {
 	id, err := parseUUID(c, "id")
 	if err != nil {
@@ -131,31 +132,40 @@ func (h *HoneypotHandler) Restart(c *fiber.Ctx) error {
 
 	hp, err := h.orchestrator.Restart(c.Context(), id)
 	if err != nil {
-		h.log.Error("restarting honeypot", zap.String("id", id.String()), zap.Error(err))
-		return respondError(c, apierrors.OrchestrationError("restart failed", err))
+		return h.orchestrationError(c, "restart failed", err)
 	}
 
+	h.publishStatus(hp.ID, string(hp.Status))
 	return c.JSON(hp)
 }
 
-// Delete DELETE /api/v1/honeypots/:id
+// RotateBanner POST /api/v1/honeypots/:id/rotate — manual banner rotation.
+func (h *HoneypotHandler) RotateBanner(c *fiber.Ctx) error {
+	id, err := parseUUID(c, "id")
+	if err != nil {
+		return respondError(c, apierrors.BadRequest("invalid honeypot ID"))
+	}
+	changes, err := h.orchestrator.RotateBanner(c.Context(), id, int(time.Now().Unix()))
+	if err != nil {
+		return h.orchestrationError(c, "banner rotation failed", err)
+	}
+	h.publishStatus(id, string(models.HoneypotStatusActive))
+	return c.JSON(fiber.Map{"message": "banner rotated", "id": id, "changes": changes})
+}
+
 func (h *HoneypotHandler) Delete(c *fiber.Ctx) error {
 	id, err := parseUUID(c, "id")
 	if err != nil {
 		return respondError(c, apierrors.BadRequest("invalid honeypot ID"))
 	}
 
-	if err := h.orchestrator.Stop(c.Context(), id); err != nil {
-		h.log.Warn("stop before delete failed", zap.Error(err))
+	if err := h.orchestrator.Delete(c.Context(), id); err != nil {
+		return h.orchestrationError(c, "delete failed", err)
 	}
-
-	if err := h.honeypotRepo.Delete(c.Context(), id); err != nil {
-		return respondError(c, apierrors.Internal(err))
-	}
+	h.publishStatus(id, "deleted")
 	return c.SendStatus(http.StatusNoContent)
 }
 
-// GetStatus GET /api/v1/honeypots/:id/status
 func (h *HoneypotHandler) GetStatus(c *fiber.Ctx) error {
 	id, err := parseUUID(c, "id")
 	if err != nil {
@@ -164,12 +174,14 @@ func (h *HoneypotHandler) GetStatus(c *fiber.Ctx) error {
 
 	state, err := h.orchestrator.GetContainerStatus(c.Context(), id)
 	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return respondError(c, apierrors.NotFound("honeypot"))
+		}
 		return respondError(c, apierrors.Internal(err))
 	}
 	return c.JSON(state)
 }
 
-// GetSessions GET /api/v1/honeypots/:id/sessions
 func (h *HoneypotHandler) GetSessions(c *fiber.Ctx) error {
 	id, err := parseUUID(c, "id")
 	if err != nil {
@@ -183,7 +195,22 @@ func (h *HoneypotHandler) GetSessions(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"sessions": sessions, "total": len(sessions)})
 }
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
+// orchestrationError maps orchestrator errors to HTTP responses.
+func (h *HoneypotHandler) orchestrationError(c *fiber.Ctx, action string, err error) error {
+	switch {
+	case errors.Is(err, repositories.ErrNotFound):
+		return respondError(c, apierrors.NotFound("honeypot"))
+	case errors.Is(err, orchestrator.ErrInvalidRequest):
+		return respondError(c, apierrors.BadRequest(err.Error()))
+	case errors.Is(err, orchestrator.ErrPortInUse), errors.Is(err, orchestrator.ErrNoFreePort):
+		return respondError(c, apierrors.New(http.StatusConflict, apierrors.ErrCodeConflict, err.Error(), err))
+	case errors.Is(err, orchestrator.ErrStaticHoneypot):
+		return respondError(c, apierrors.New(http.StatusConflict, apierrors.ErrCodeConflict,
+			"this honeypot is managed by docker compose; stop or restart it instead", err))
+	}
+	h.log.Error(action, zap.Error(err))
+	return respondError(c, apierrors.OrchestrationError(action+": "+err.Error(), err))
+}
 
 func parseUUID(c *fiber.Ctx, param string) (uuid.UUID, error) {
 	return uuid.Parse(c.Params(param))
@@ -191,7 +218,7 @@ func parseUUID(c *fiber.Ctx, param string) (uuid.UUID, error) {
 
 func respondError(c *fiber.Ctx, err *apierrors.APIError) error {
 	return c.Status(err.Status).JSON(fiber.Map{
-		"error":  err.Code,
+		"error":   err.Code,
 		"message": err.Message,
 	})
 }

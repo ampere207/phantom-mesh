@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"fmt"
 
+	"github.com/phantommesh/api/core/config"
 	"github.com/phantommesh/api/honeypots"
 	"github.com/phantommesh/api/honeypots/cowrie"
 	"github.com/phantommesh/api/honeypots/custom"
@@ -17,16 +18,17 @@ type Registry struct {
 }
 
 // NewRegistry constructs the default adapter registry with all built-in adapters.
-func NewRegistry() *Registry {
+// Image names come from config so runtime decoys use the same images compose builds.
+func NewRegistry(dockerCfg config.DockerConfig) *Registry {
 	r := &Registry{
 		adapters: make(map[models.HoneypotType]honeypots.Adapter),
 	}
 
 	// Register all built-in honeypot technology adapters.
-	r.Register(cowrie.New())
-	r.Register(opencanary.New())
-	r.Register(custom.NewFakeAdmin())
-	r.Register(custom.NewFakeAPI())
+	r.Register(cowrie.New(dockerCfg.CowrieImage))
+	r.Register(opencanary.New(dockerCfg.OpenCanaryImage))
+	r.Register(custom.NewFakeAdmin(dockerCfg.DeceptiveImage))
+	r.Register(custom.NewFakeAPI(dockerCfg.DeceptiveImage))
 
 	return r
 }
@@ -55,6 +57,8 @@ func (r *Registry) All() []honeypots.Adapter {
 }
 
 // Templates returns the list of available deception templates from registered adapters.
+// DefaultPort is the suggested host port; it deliberately avoids the ports the
+// compose-managed sensors and the API already use (2222, 8080, 8181, 9090).
 func (r *Registry) Templates() []models.DeceptionTemplate {
 	templates := []models.DeceptionTemplate{
 		{
@@ -63,8 +67,8 @@ func (r *Registry) Templates() []models.DeceptionTemplate {
 			Description: "Medium-interaction SSH honeypot that emulates an Ubuntu server. Captures credentials, commands, and file download attempts.",
 			Type:        models.HoneypotTypeCowrie,
 			Protocol:    models.ProtocolSSH,
-			ImageName:   "phantommeshcyberdeceptionplatform-cowrie:latest",
-			DefaultPort: 2222,
+			ImageName:   r.imageFor(models.HoneypotTypeCowrie),
+			DefaultPort: 2223,
 			Tags:        []string{"ssh", "credential-capture", "command-logging"},
 			Config: map[string]interface{}{
 				"hostname": "ubuntu-server-01",
@@ -77,8 +81,8 @@ func (r *Registry) Templates() []models.DeceptionTemplate {
 			Description: "Multi-protocol canary that simulates web services, FTP, SSH, and detects port scanning activity.",
 			Type:        models.HoneypotTypeOpenCanary,
 			Protocol:    models.ProtocolHTTP,
-			ImageName:   "phantommeshcyberdeceptionplatform-opencanary:latest",
-			DefaultPort: 8080,
+			ImageName:   r.imageFor(models.HoneypotTypeOpenCanary),
+			DefaultPort: 8282,
 			Tags:        []string{"http", "ftp", "multi-protocol", "port-scan-detection"},
 			Config:      map[string]interface{}{},
 		},
@@ -88,8 +92,8 @@ func (r *Registry) Templates() []models.DeceptionTemplate {
 			Description: "Deceptive internal admin dashboard that captures credential attempts and records attacker behavior against administrative interfaces.",
 			Type:        models.HoneypotTypeFakeAdmin,
 			Protocol:    models.ProtocolHTTP,
-			ImageName:   "phantommeshcyberdeceptionplatform-fake-admin:latest",
-			DefaultPort: 9090,
+			ImageName:   r.imageFor(models.HoneypotTypeFakeAdmin),
+			DefaultPort: 9091,
 			Tags:        []string{"http", "admin", "credential-capture", "web"},
 			Config: map[string]interface{}{
 				"app_name": "InternalOps Dashboard",
@@ -101,8 +105,8 @@ func (r *Registry) Templates() []models.DeceptionTemplate {
 			Description: "Coordinated deployment of Jenkins, Grafana, and Internal Dashboard simulations. Ideal for trapping attackers focused on supply-chain and internal tool enumeration.",
 			Type:        models.HoneypotTypeFakeAdmin,
 			Protocol:    models.ProtocolHTTP,
-			ImageName:   "phantommeshcyberdeceptionplatform-fake-admin:latest",
-			DefaultPort: 9090,
+			ImageName:   r.imageFor(models.HoneypotTypeFakeAdmin),
+			DefaultPort: 9092,
 			Tags:        []string{"devops", "jenkins", "grafana", "meta-template"},
 			Config: map[string]interface{}{
 				"profile":      "devops",
@@ -116,8 +120,8 @@ func (r *Registry) Templates() []models.DeceptionTemplate {
 			Description: "Simulates a cloud-native SaaS environment with multiple deceptive API gateways and authentication portals.",
 			Type:        models.HoneypotTypeCustomAPI,
 			Protocol:    models.ProtocolHTTP,
-			ImageName:   "phantommeshcyberdeceptionplatform-fake-admin:latest",
-			DefaultPort: 8080,
+			ImageName:   r.imageFor(models.HoneypotTypeFakeAdmin),
+			DefaultPort: 9093,
 			Tags:        []string{"cloud", "saas", "api", "meta-template"},
 			Config: map[string]interface{}{
 				"profile":      "saas",
@@ -127,4 +131,17 @@ func (r *Registry) Templates() []models.DeceptionTemplate {
 		},
 	}
 	return templates
+}
+
+func (r *Registry) imageFor(t models.HoneypotType) string {
+	if a, ok := r.adapters[t]; ok {
+		return a.ImageName()
+	}
+	return ""
+}
+
+// Known reports whether an adapter exists for the type.
+func (r *Registry) Known(t models.HoneypotType) bool {
+	_, ok := r.adapters[t]
+	return ok
 }

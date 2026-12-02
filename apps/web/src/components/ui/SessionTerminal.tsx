@@ -78,16 +78,30 @@ export default function SessionTerminal({ events, loading }: SessionTerminalProp
       return;
     }
 
-    events.forEach((event) => {
+    // The API returns newest first; a replay reads oldest to newest.
+    const ordered = [...events].sort(
+      (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+    );
+
+    ordered.forEach((event) => {
       const ts = new Date(event.timestamp).toLocaleTimeString();
       
       if (event.event_type === "command" || event.command) {
         term.writeln(`\x1b[90m[${ts}]\x1b[0m \x1b[32m$\x1b[0m ${event.command}`);
       } else if (event.event_type === "authentication") {
-        const status = event.severity === "high" || event.severity === "critical" ? "\x1b[31mFAILED\x1b[0m" : "\x1b[32mSUCCESS\x1b[0m";
+        const status =
+          event.auth_success === true
+            ? "\x1b[32mSUCCESS\x1b[0m"
+            : event.auth_success === false
+              ? "\x1b[31mFAILED\x1b[0m"
+              : "\x1b[33mATTEMPT\x1b[0m";
         term.writeln(`\x1b[90m[${ts}]\x1b[0m \x1b[33mAUTH:\x1b[0m user=\x1b[1m${event.username}\x1b[0m pass=\x1b[1m${event.password}\x1b[0m [${status}]`);
       } else if (event.event_type === "http_request") {
         term.writeln(`\x1b[90m[${ts}]\x1b[0m \x1b[36mHTTP:\x1b[0m \x1b[1m${event.http_method}\x1b[0m ${event.http_path}`);
+      } else if (event.event_type === "file_download") {
+        term.writeln(`\x1b[90m[${ts}]\x1b[0m \x1b[1;31mDOWNLOAD:\x1b[0m ${event.file_path || "unknown file"}`);
+      } else if (event.event_type === "port_scan") {
+        term.writeln(`\x1b[90m[${ts}]\x1b[0m \x1b[35mSCAN:\x1b[0m port scan from \x1b[1m${event.attacker_ip}\x1b[0m`);
       } else if (event.event_type === "connection") {
         term.writeln(`\x1b[90m[${ts}]\x1b[0m \x1b[34mCONN:\x1b[0m Inbound connection from \x1b[1m${event.attacker_ip}\x1b[0m via \x1b[1m${event.protocol}\x1b[0m`);
       }
